@@ -111,6 +111,12 @@ class NetCheck:
         self._manual = asyncio.get_running_loop().create_task(self.run_once(), name="net-check-manual")
         return True
 
+    def setting_changed(self) -> bool:
+        """The admin switched the check on, off or to automatic: tell open screens at once (off shows "Not
+        checked" now, not the last answer frozen there), then check straight away if it is on."""
+        self.hub.bus.publish("internet", self.snapshot())
+        return self.run_manual()
+
     def next_delay(self) -> float:
         return RETRY_S if self.fails and self.state != "down" else INTERVAL_S
 

@@ -82,3 +82,17 @@ def test_manual_run_skips_while_running_and_is_limited_to_one_every_few_seconds(
 
     asyncio.run(scenario())
     assert gate and len(calls) == 2
+
+
+def test_switching_the_check_off_tells_open_screens_at_once():
+    """Off must show "Not checked" on screens that are already open, not the last answer frozen there: the regular
+    check sends nothing while it is off, so the change itself has to be published."""
+    nc, hub, _ = make([True])
+    run(nc)
+    assert hub.bus.sent[-1][1]["state"] == "up"
+    hub.config.updater.check_internet = False
+
+    async def change():
+        nc.setting_changed()
+    asyncio.run(change())
+    assert hub.bus.sent[-1] == ("internet", {"state": "unknown", "age": ""})

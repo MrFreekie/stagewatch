@@ -165,9 +165,14 @@ class ClockSetter:
         }
 
     # ------------------------------------------------------------ the change
-    def set(self, epoch_ms: int, rtt_ms: int, confirm_jump: bool, received: float) -> dict:
+    def set(self, epoch_ms: int, rtt_ms: int, confirm_jump: bool, received: float,
+            on_loop: Callable[[Callable[[], object]], object] | None = None) -> dict:
         """``epoch_ms``: the browser's estimate of the time at which its request reached us.  ``received``: our
-        monotonic reading when the request arrived.  Returns a small result dict or raises ClockError."""
+        monotonic reading when the request arrived.  Returns a small result dict or raises ClockError.
+
+        ``on_loop`` runs a hub call (the flush, the clock-step bookkeeping, the marker) on the event loop when
+        this runs in a worker thread: the hub's database connection and event bus belong to the loop."""
+        call = on_loop if on_loop is not None else (lambda fn: fn())
         ok, _ = self.can_set()
         if not ok:
             raise ClockError("not_supported" if not self.linux and not self.hub.emulate else "not_set_up")
@@ -188,7 +193,7 @@ class ClockSetter:
             raise ClockError("out_of_range")
         self._last_set = now_mono
         try:
-            self.hub.recorder.flush()
+            call(self.hub.recorder.flush)
         except Exception:  # noqa: BLE001 - a failed flush must not stop the clock being set
             log.exception("Could not save readings before setting the clock")
         if self.hub.emulate:
@@ -215,10 +220,10 @@ class ClockSetter:
             raise ClockError("bad_reply")
         after = self.wall()
         step = after - before          # how far the clock moved (the helper's work takes a moment: close enough)
-        self.hub.clock_stepped(step)
+        call(lambda: self.hub.clock_stepped(step))
         error = -step                  # the old clock's error: positive = it was ahead
         sign = "+" if error >= 0 else "-"
-        self.hub.add_marker(f"Clock set from a browser (was {sign}{int(round(abs(error)))} s)", "hub")
+        call(lambda: self.hub.add_marker(f"Clock set from a browser (was {sign}{int(round(abs(error)))} s)", "hub"))
         log.info("Clock set from a browser: changed by %+d s (hardware clock: %s)", round(step), ack[1])
         return {"ok": True, "emulated": False, "changed_by_s": int(round(step)), "rtc": ack[1],
                 "message": "The clock has been set."}

@@ -233,3 +233,15 @@ def test_bad_websocket_frame_is_ignored_not_fatal(client):
                 break
         else:
             raise AssertionError("connection did not survive a bad frame")
+
+
+def test_a_garbled_admin_cookie_is_not_admin_and_not_a_server_error(client, tmp_path):
+    """A session cookie with non-ASCII bytes after the dot is simply not a login (it used to raise TypeError
+    in hmac.compare_digest, so every page answered 500)."""
+    from stagewatch.web.auth import SessionSigner
+    signer = SessionSigner(tmp_path / "probe.key")
+    assert signer.valid("9999999999.é") is False
+    bad = {"cookie": "stagewatch_admin=9999999999.é".encode("latin-1")}     # as a browser could send it
+    r = client.get("/api/info", headers=bad)
+    assert r.status_code == 200 and r.json()["is_admin"] is False
+    assert client.get("/api/admin/state", headers=bad).status_code == 401

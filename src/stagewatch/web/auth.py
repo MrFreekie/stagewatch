@@ -73,7 +73,7 @@ class SessionSigner:
             return False
         expiry, sig = token.split(".", 1)
         expected = hmac.new(self._key, expiry.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig, expected):
+        if not hmac.compare_digest(sig.encode("utf-8", "replace"), expected.encode()):   # bytes: non-ASCII text cannot raise
             return False
         try:
             return int(expiry) > (now or time.time())

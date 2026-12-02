@@ -2170,7 +2170,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
     async def put_internet_check(body: InternetCheckBody):
         hub.config.updater.check_internet = body.enabled
         hub.save_config()
-        hub.netcheck.run_manual()
+        hub.netcheck.setting_changed()
         return {"enabled": body.enabled, "effective": hub.netcheck.enabled()}
 
     # Alarm notice timers (dashboard list only; the state behind a notice is untouched).
@@ -3608,8 +3608,15 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
     @app.post("/api/admin/clock/set", dependencies=admin_deps)
     async def clock_set(body: ClockSetBody):
         received = clock.mono()
+        loop = asyncio.get_running_loop()
+
+        def on_loop(fn):
+            # The helper runs in a worker thread; the hub's database and event bus are used only from the loop.
+            async def run():
+                return fn()
+            return asyncio.run_coroutine_threadsafe(run(), loop).result(timeout=30)
         try:
-            return await asyncio.to_thread(clock.set, body.epoch_ms, body.rtt_ms, body.confirm_jump, received)
+            return await asyncio.to_thread(clock.set, body.epoch_ms, body.rtt_ms, body.confirm_jump, received, on_loop)
         except ClockError as e:
             return JSONResponse({"detail": e.message, "code": e.code}, status_code=e.status)
 

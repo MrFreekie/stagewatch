@@ -413,6 +413,31 @@ def test_api_set_then_rate_limit(api):
     assert again.status_code == 429 and again.json()["code"] == "rate_limited"
 
 
+def test_api_set_touches_the_hub_only_on_the_event_loop(api):
+    """The helper runs in a worker thread, but the flush, the clock-step bookkeeping and the marker use the hub's
+    database connection and its event bus, which belong to the event loop: they must run there, not in the worker."""
+    import asyncio
+
+    seen = []
+
+    def on_loop(name):
+        try:
+            asyncio.get_running_loop()
+            seen.append((name, True))
+        except RuntimeError:
+            seen.append((name, False))
+
+    real_flush, real_step, real_marker = api.hub.recorder.flush, api.hub.clock_stepped, api.hub.add_marker
+    api.hub.recorder.flush = lambda: (on_loop("flush"), real_flush())[1]                         # type: ignore[method-assign]
+    api.hub.clock_stepped = lambda s: (on_loop("step"), real_step(s))[1]                         # type: ignore[method-assign]
+    api.hub.add_marker = lambda *a, **k: (on_loop("marker"), real_marker(*a, **k))[1]            # type: ignore[method-assign]
+    r = api.post("/api/admin/clock/set", json=body(api))
+    assert r.status_code == 200 and r.json()["ok"] is True
+    names = [n for n, _ in seen]
+    assert "flush" in names and "step" in names and "marker" in names
+    assert all(ok for _, ok in seen), seen
+
+
 def test_api_jump_needs_confirm(api):
     r = api.post("/api/admin/clock/set", json=body(api, offset=7200, confirm_jump=False))
     assert r.status_code == 409 and r.json()["code"] == "needs_confirm"

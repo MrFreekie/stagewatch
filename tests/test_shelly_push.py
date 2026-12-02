@@ -1018,6 +1018,26 @@ async def test_a_pushed_three_phase_meter_gives_the_same_entities_as_a_polled_on
         h.recorder.close()
 
 
+async def test_a_pushed_meter_keeps_its_ten_minute_freshness_after_its_first_frame_and_an_edit(tmp_path):
+    """A meter that sends on change counts as current for 600 s (PUSH_STALE_S), not the site's 60 s. The first
+    frame names the model (the device is registered again) and an admin edit registers it again too: neither may
+    drop the 600 s back to the site limit, or a steady load would read stale after a minute."""
+    from stagewatch.integrations.shelly import PUSH_STALE_S
+    h, integ, clock = await make_meter(tmp_path)
+    try:
+        conn = integ.push.rx.open(IP1)
+        integ.push.rx.handle(conn, em_frame("NotifyFullStatus", {"ts": 1, **em_status()}))
+        assert h.devices["dock_3em"].model                                  # the first frame named the model
+        assert h.devices["dock_3em"].stale_limit_s == PUSH_STALE_S
+        cur = h.entities["dock_3em.em0_a_current"]
+        assert h.stale_after_for(cur) == PUSH_STALE_S
+        await integ.update("dock_3em", "Dock meter", "Dock", None, None)
+        assert h.devices["dock_3em"].stale_limit_s == PUSH_STALE_S
+    finally:
+        await integ.stop()
+        h.recorder.close()
+
+
 async def test_a_measured_neutral_arrives_by_push_and_the_meter_stays_out_of_the_calculated_neutral(tmp_path):
     """A Pro 3EM with its neutral clamp reports n_current itself (3.5 A, then 4.25 A in a partial status). Its three
     lines are its own, so the calculated-neutral code (which works from single circuits) does not take it."""

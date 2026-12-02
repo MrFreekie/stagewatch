@@ -315,6 +315,8 @@ class ShellyIntegration(Integration):
         dev = Device(cfg.id, cfg.name or "Power meter", MANIFEST.domain, "Shelly", model, cfg.area,
                      status, hw_id=f"mac:{cfg.mac}", category="meter", role="equipment")
         dev.public = public_extra(cfg)      # public: the Power card draws its load bars and labels from it
+        if cfg.transport == "push":
+            dev.stale_limit_s = PUSH_STALE_S      # here, so registering the device again never drops it
         return dev
 
     def _meter_of(self, mac: str) -> _Meter | None:
