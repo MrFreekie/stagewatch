@@ -137,3 +137,61 @@ def test_manifest_is_honest_and_info_has_no_secrets(hub):
     hub.config.ups_devices = [UpsDeviceConfig(id="r", host="192.168.9.9", community="s3cretcommunity")]
     info = SnmpUpsIntegration(hub, emulate=True).info()
     assert "s3cretcommunity" not in str(info) and "192.168.9.9" not in str(info)
+
+
+async def test_public_message_has_readings_only_and_is_sent_when_something_changes(hub):
+    tk = Ticker()
+    sent = []
+    hub.bus.subscribe("ups_units", lambda _t, payload: sent.append(payload))
+    hub.config.ups_devices = [UpsDeviceConfig(id="rack_ups", host="192.168.1.20", name="Rack UPS", community="s3cretcommunity")]
+    integ = SnmpUpsIntegration(hub, emulate=True, clock=tk.clock, sleep=tk.sleep)
+    hub.add_integration(integ)
+    assert hub.snapshot()["ups_units"] is None                       # nothing running yet
+    await integ.start()
+    try:
+        await tk.step(0)
+        await until(lambda: sent and sent[-1]["units"][0]["status"] == "ok")
+        msg = hub.snapshot()["ups_units"]["units"][0]
+        assert (msg["status_word"], msg["on_battery"], msg["battery_pct"], msg["input_v"]) == ("OK", False, 100, 230)
+        text = str(hub.snapshot()["ups_units"])
+        for private in ("192.168.1.20", "s3cretcommunity", "EMULATED0001", "serial"):
+            assert private not in text
+        n = len(sent)
+        await tk.step(10, 3)                                           # t = 30 s: nothing has changed
+        assert len(sent) == n
+        await tk.step(10, 22)                                          # the simulated power cut
+        await until(lambda: sent[-1]["units"][0]["status"] == "battery")
+        last = sent[-1]["units"][0]
+        assert last["status_word"] == "ON BATTERY" and last["on_battery"] is True and last["cause"] == "blackout"
+        assert any(n["text"] == "on battery" and n["level"] == 2 for n in last["notes"])
+        hub.config.ups_devices = []
+        await integ.apply()
+        assert sent[-1] == {"units": []} and hub.snapshot()["ups_units"] is None
+    finally:
+        await integ.stop()
+
+
+async def test_a_unit_that_goes_away_says_so_with_its_age(hub):
+    tk = Ticker()
+    state = {"fail": False}
+
+    async def fake_poll(cfg):
+        if state["fail"]:
+            raise UpsError("No answer from the UPS card")
+        return "apc", {"output_status": 2, "battery_pct": 90}
+
+    hub.config.ups_devices = [UpsDeviceConfig(id="rack_ups", host="192.168.1.20", poll_s=5)]
+    integ = SnmpUpsIntegration(hub, poll_fn=fake_poll, clock=tk.clock, sleep=tk.sleep)
+    hub.add_integration(integ)
+    await integ.start()
+    try:
+        await tk.step(0)
+        await until(lambda: hub.snapshot()["ups_units"]["units"][0]["status"] == "ok")
+        state["fail"] = True
+        await tk.step(5, 3)
+        await until(lambda: hub.snapshot()["ups_units"]["units"][0]["status"] == "offline")
+        u = hub.snapshot()["ups_units"]["units"][0]
+        assert u["status_word"] == "OFFLINE" and u["link_up"] is False and u["battery_pct"] == 90   # last value kept
+        assert u["last_age_s"] is not None and u["last_age_s"] >= 5
+    finally:
+        await integ.stop()

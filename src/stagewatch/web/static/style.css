@@ -1889,3 +1889,50 @@ body.layout-wall .gc-light { border-radius: 20px; border-width: 4px; }
 @media (pointer: coarse) {
   body:not(.layout-wall) button.small, body:not(.layout-wall) .wm-head .ss-btn, body:not(.layout-wall) .pw-histbar select { min-height: 44px; }
 }
+
+/* UPS card (ups.js). Words and symbols always go with colour; the charge and load are numbers as well as bars;
+   an offline UPS is dimmed and struck through. */
+.ups-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ups-grid[data-n="1"] { grid-template-columns: minmax(0, 1fr); }
+.ups-tile { background: var(--panel-2); border: 1px solid var(--grid); border-left: 6px solid var(--grid); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.ups-tile.ups-ok { border-left-color: var(--ok); }
+.ups-tile.ups-check { border-left-color: var(--warn); }
+.ups-tile.ups-battery { border-left-color: var(--alert); }
+.ups-tile.ups-offline, .ups-tile.ups-starting { border-left-color: var(--muted); }
+.ups-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.ups-title { min-width: 0; }
+.ups-name { font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+.ups-model { margin-left: 8px; font-size: 13px; color: var(--muted); }
+.ups-status { font-size: 18px; font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
+.ups-sym { margin-right: 6px; }
+.ups-check .ups-status, .ups-battery .ups-status { text-decoration: underline; text-underline-offset: 4px; }
+.ups-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin: 6px 0; }
+.ups-power { font-size: 22px; font-weight: 700; }
+.ups-charge { display: flex; align-items: center; gap: 10px; flex: 1 1 160px; min-width: 0; }
+.ups-big { font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.ups-bar { display: inline-block; flex: 1 1 60px; min-width: 60px; height: 14px; border: 1px solid var(--grid); border-radius: 7px; overflow: hidden; background: var(--panel); }
+.ups-fill { display: block; height: 100%; background: var(--muted); }
+.ups-ok .ups-charge-bar .ups-fill { background: var(--ok); }
+.ups-check .ups-charge-bar .ups-fill { background: var(--warn); }
+.ups-battery .ups-charge-bar .ups-fill { background: var(--alert); }
+.ups-row { display: flex; align-items: center; gap: 10px; font-size: 15px; padding: 3px 0; min-width: 0; }
+.ups-label { flex: 0 0 76px; color: var(--muted); }
+.ups-val { min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex: 1 1 auto; }
+.ups-notes { list-style: none; margin: 6px 0 0; padding: 0; font-size: 14px; }
+.ups-note { padding: 2px 0; overflow-wrap: anywhere; }
+.ups-alert { font-weight: 800; }
+.ups-age { margin: 8px 0 0; font-size: 15px; font-weight: 700; }
+.ups-age.ups-quiet { font-size: 14px; font-weight: 400; color: var(--muted); }
+.ups-foot { margin: 10px 0 0; font-size: 12px; }
+.ups-dim > :not(.ups-head):not(.ups-age) { opacity: .5; }
+.ups-dim .ups-big, .ups-dim .ups-power { text-decoration: line-through; text-decoration-thickness: 2px; }
+body.layout-phone .ups-grid { grid-template-columns: minmax(0, 1fr); }
+body.layout-phone .ups-big { font-size: 34px; }
+body.layout-wall .ups-name { font-size: 40px; }
+body.layout-wall .ups-model { display: none; }
+body.layout-wall .ups-status { font-size: 36px; }
+body.layout-wall .ups-power { font-size: 40px; }
+body.layout-wall .ups-big { font-size: 88px; }
+body.layout-wall .ups-row { font-size: 30px; }
+body.layout-wall .ups-bar { height: 22px; }
+.ups-row[hidden], .ups-notes[hidden], .ups-cause[hidden] { display: none; }   /* the display rules above would otherwise win over [hidden] */

@@ -1462,6 +1462,8 @@ class LiveFeed:
             self._send_all({"type": "globcon_meters", **payload})
         elif topic == "rme_units" and isinstance(payload, dict):
             self._send_all({"type": "rme_units", **payload})
+        elif topic == "ups_units" and isinstance(payload, dict):
+            self._send_all({"type": "ups_units", **payload})
         elif topic == "schedule" and isinstance(payload, dict):
             # Small on purpose: clients fetch GET /api/schedule?stage= for the list itself.
             self._send_all({"type": "schedule", "show_id": payload.get("show_id"),

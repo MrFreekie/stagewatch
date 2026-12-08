@@ -20,17 +20,20 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ...core.cards import KNOWN_CARDS
 from ...core.config import UPS_MAX_UNITS, UpsDeviceConfig, _plain_text
 from ...core.model import Device, Entity, Kind, Status, UNITS, slugify
 from ...core.plugin import Integration, Manifest
-from ..rme.mapping import LEVEL_ALERT, LEVEL_ADVISORY, MarkerPolicy
-from . import emulate, parse
+from ..rme.mapping import MarkerPolicy
+from . import emulate, mapping, parse
 from .client import SnmpAuth, UpsError, is_private, poll, poll_auto
 from .parse import UpsReading
 
 log = logging.getLogger(__name__)
 
 CARD_ID = "ups_units"
+TOPIC = "ups_units"
+TICK_S = 5.0
 RETRY_MAX_S = 60.0
 OVERFLOW_TEXT = "further UPS changes not marked"
 
@@ -66,7 +69,6 @@ ENTITY_SPECS = (
     ("battery_v", "Battery voltage", Kind.VOLTAGE, UNITS[Kind.VOLTAGE], 1, 1.0),
     ("battery_temp_c", "Battery temperature", Kind.TEMPERATURE, UNITS[Kind.TEMPERATURE], 0, 1.0),
 )
-LOW_BATTERY_PCT = 30
 
 
 @dataclass
@@ -101,12 +103,18 @@ def auth_of(cfg: UpsDeviceConfig) -> SnmpAuth:
 
 
 def seed_emulate_ups(config) -> bool:
-    """Emulate mode only (called from __main__): a fresh emulate config gets one simulated UPS. Does nothing
-    once UPS units have been saved. Returns True if it changed the config."""
-    if "ups_devices" in config.model_fields_set or config.ups_devices:
+    """Emulate mode only (called from __main__): a fresh emulate config gets one simulated UPS and the UPS card
+    on the stock wall dashboard. Does nothing once UPS units have been saved or any dashboard has the card.
+    Returns True if it changed the config."""
+    if "ups_devices" in config.model_fields_set or config.ups_devices \
+            or any(CARD_ID in d.cards for d in config.dashboards):
         return False
     config.ups_devices = [UpsDeviceConfig(id=slugify("Rack UPS"), host="192.0.2.10", name="Rack UPS",
                                           area="Rack", make="apc")]
+    if CARD_ID in KNOWN_CARDS:
+        for d in config.dashboards:
+            if d.slug == "wall":
+                d.cards = [*d.cards[:1], CARD_ID, *d.cards[1:]]
     return True
 
 
@@ -140,6 +148,7 @@ class SnmpUpsIntegration(Integration):
         self._dirty = False
         self._apply_task: asyncio.Task | None = None
         self._t0 = clock()
+        self._last_sent = None
         hub.bus.subscribe("config", self._on_config)
 
     # ------------------------------------------------------------- lifecycle
@@ -181,6 +190,7 @@ class SnmpUpsIntegration(Integration):
                 await self._reconcile()
             except Exception:  # noqa: BLE001 - the UPS card must never stop the hub
                 log.exception("Could not start or stop the UPS pollers")
+        self.publish_once()
 
     async def _reconcile(self) -> None:
         wanted = {c.id: c for c in self.hub.config.ups_devices}
@@ -270,6 +280,7 @@ class SnmpUpsIntegration(Integration):
         if was_up:
             self._emit(unit, "link", "went offline")
         self.hub.set_device_status(unit.device_id, Status.MISSING, detail, silent_alarm=True)
+        self.publish_once()
 
     def _on_reading(self, unit: _Unit, make: str, reading: UpsReading) -> None:
         was_down = unit.phase == "down" and unit.last_ok is not None
@@ -289,13 +300,14 @@ class SnmpUpsIntegration(Integration):
                 unit.entities.add(suffix)
             self.hub.update_state(eid, value * scale)
         self._notes(unit, reading)
-        wanted = self._conditions(reading)
+        wanted = mapping.conditions(reading)
         self._set_alarms(unit, wanted)
         bad = [t for _, t in wanted.values()]
         if bad:
             self.hub.set_device_status(unit.device_id, Status.COMPROMISED, bad[0], silent_alarm=True)
         else:
             self.hub.set_device_status(unit.device_id, Status.OK, "Receiving readings", silent_alarm=True)
+        self.publish_once()
 
     def _notes(self, unit: _Unit, r: UpsReading) -> None:
         """Timeline markers for what changed since the last reading (never for the first one)."""
@@ -314,22 +326,6 @@ class SnmpUpsIntegration(Integration):
             if now["test"] != prev.get("test") and now["test"] in ("passed", "failed", "warning"):
                 self._emit(unit, "test", f"self-test {now['test']}")
         unit.last_notes = now
-
-    @staticmethod
-    def _conditions(r: UpsReading) -> dict:
-        out: dict[str, tuple[int, str]] = {}
-        if r.on_battery:
-            out["battery"] = (LEVEL_ALERT, "on battery")
-        pct = r.get("battery_pct")
-        if pct is not None and pct <= LOW_BATTERY_PCT and r.on_battery:
-            out["charge"] = (LEVEL_ALERT, f"battery at {int(pct)}%")
-        if r.get("battery_status") in ("low", "fault", "depleted"):
-            out["battery_status"] = (LEVEL_ALERT, f"battery {r.get('battery_status')}")
-        if r.get("replace_battery") == "replace":
-            out["replace"] = (LEVEL_ADVISORY, "battery needs replacing")
-        if r.get("output_status") in ("bypass", "off"):
-            out["output"] = (LEVEL_ADVISORY, f"output {r.get('output_status')}")
-        return out
 
     def _clear_alarms(self, unit: _Unit) -> None:
         self._set_alarms(unit, {})
@@ -352,6 +348,41 @@ class SnmpUpsIntegration(Integration):
                 changes.append(change)
         if changes:
             self.hub._alarm_changed(changes)
+
+    # ------------------------------------------------------------- publishing
+    def _message(self) -> dict:
+        now = self._clock()
+        units = []
+        for cfg in self.hub.config.ups_devices:
+            unit = self._units.get(cfg.id)
+            if unit is None:
+                continue
+            age = None if unit.last_ok is None else now - unit.last_ok
+            units.append(mapping.unit_message(cfg.id, unit.name(), unit.reading, unit.phase, age))
+        return {"units": units}
+
+    def snapshot(self) -> dict | None:
+        """The public message now, or None while no UPS is set up."""
+        if not self._units:
+            return None
+        try:
+            return self._message()
+        except Exception:  # noqa: BLE001 - never break the snapshot over a card
+            log.exception("UPS snapshot failed")
+            return None
+
+    def publish_once(self) -> None:
+        msg = self.snapshot()
+        if msg is None:
+            if self._last_sent is not None:
+                self._last_sent = None
+                self.hub.bus.publish(TOPIC, {"units": []})
+            return
+        # "last heard N s ago" moves every second: send again only when something else changed
+        key = [{k: v for k, v in u.items() if k != "last_age_s"} for u in msg["units"]]
+        if key != self._last_sent:
+            self._last_sent = key
+            self.hub.bus.publish(TOPIC, msg)
 
     # ---------------------------------------------------------------- admin
     def _build(self, uid: str, data: dict, base: UpsDeviceConfig | None = None, clear_secrets: bool = False) -> UpsDeviceConfig:

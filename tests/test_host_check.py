@@ -74,7 +74,7 @@ def test_the_admin_can_add_a_name_and_it_works_at_once(client):
 
 # ---------------------------------------------------------------- the public snapshot's field allow-list
 SNAPSHOT_KEYS = {"now", "site", "show", "schedule", "wall_clock", "ontime_timer", "ontime_rundown", "globcon_meters",
-                 "rme_units", "internet", "advice", "devices", "entities", "markers", "alarms", "sounding"}
+                 "rme_units", "ups_units", "internet", "advice", "devices", "entities", "markers", "alarms", "sounding"}
 SITE_KEYS = {"name", "reference_distance_m", "stale_after_s", "sensors", "pressure_source", "humidity_source",
              "c_out_of_range", "c_out_of_range_bounds", "baro", "time", "schedule_warn", "sun"}
 

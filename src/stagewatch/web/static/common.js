@@ -218,6 +218,8 @@ SW.SOURCES = {
     error: "Tell the system admin." },
   shelly: { name: "Shelly", offline: "Check the meters are powered and on the same network, and their addresses in Admin → Shelly power meters.",
     error: "Check the meter settings in Admin → Shelly power meters, then tell the system admin." },
+  ups: { name: "The UPS", offline: "Check the UPS network card is powered and on the network, and its address in Admin → Integrations.",
+    error: "Tell the system admin." },
   rme: { name: "The RME units", offline: "Check the units are switched on and on the network, and their addresses in Admin → Integrations.",
     error: "Tell the system admin." },
 };
@@ -296,6 +298,18 @@ SW.sourceInput = {
     else if (!dev || s === "initializing") reported = "waiting";
     else reported = fresh ? "ok" : at === null ? "waiting" : "stale";
     return { source: "smaart", reported: reported, dataAt: at };
+  },
+  // UPS units ("ups_units" message units): the worst unit decides, so Online means every UPS is answering.
+  ups: function (units, now) {
+    const list = Array.isArray(units) ? units.filter((u) => u && typeof u === "object") : [];
+    if (!list.length) return { source: "ups", reported: "waiting", dataAt: null };
+    const away = list.filter((u) => u.status === "offline");
+    if (away.length) {
+      const ages = away.filter((u) => typeof u.last_age_s === "number").map((u) => u.last_age_s);
+      return { source: "ups", reported: "offline", dataAt: ages.length ? now - Math.min.apply(null, ages) : null };
+    }
+    if (list.some((u) => u.status === "starting")) return { source: "ups", reported: "waiting", dataAt: null };
+    return { source: "ups", reported: "ok", dataAt: now };
   },
   // RME units ("rme_units" message units): the worst unit decides, so Online means every unit is sending.
   // `now` is the server time; a unit that is up counts as having data now (it sends many frames a second).

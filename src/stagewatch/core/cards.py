@@ -34,6 +34,7 @@ KNOWN_CARDS_0_3: tuple[str, ...] = (
     "alignment_drift",  # FOH advice: how far delay paths have drifted since the Aligned marker; hidden while no path is set up; never added by default
     "hf_air_loss",     # FOH advice: estimated top-end air loss at FOH and Rear since the Soundcheck marker; hidden while no position is set up; never added by default
     "rme_units",       # RME interfaces: one tile per RME unit (status word, temperature, power supplies, clock, preset, AVB); hidden while none are set up; never added by default
+    "ups_units",       # UPS network cards: one tile per UPS (mains or battery, charge, runtime, load, input and output); hidden while none are set up; never added by default
     "wifi",            # Wi-Fi: crew internet name, password and a join QR code; only on dashboards that have it; never added by default
     "about",           # About Stagewatch: a title, one line and a QR code to the project page; needs no data and works offline; never added by default
 )
