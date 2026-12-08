@@ -348,7 +348,6 @@ class PushSide:
 
     def admin(self, urls: list[str]) -> dict:
         now = self.integ._clock()
-        site = self.hub.config.site
         sensors = []
         for st in self.sensors.values():
             age = None if st.last_frame is None else max(0.0, now - st.last_frame)
