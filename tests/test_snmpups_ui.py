@@ -57,3 +57,18 @@ def test_script_loads_before_admin_js_and_secrets_are_never_filled_in():
         assert not re.search(rf"const {box} = h\(\"input\", \{{[^}}]*value:", js), box
     words = read("ups-admin.js")
     assert "cannot switch an outlet" in words and "Not yet tested on a real card" in words
+
+
+def test_docs_exist_are_honest_and_their_links_resolve():
+    root = ROOT.parent
+    for doc in ("docs/integrations/ups.md", "docs/cards/ups.md"):
+        path = root / doc
+        text = path.read_text(encoding="utf-8")
+        assert "not a protection system" in text.lower(), doc
+        for link in re.findall(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)", text):
+            assert (path.parent / link).resolve().exists(), (doc, link)
+    guide = (root / "docs/integrations/ups.md").read_text(encoding="utf-8")
+    assert "Not yet tested on a real card" in guide and "plain text" in guide and "never shown back" in guide
+    for doc, needle in (("docs/integrations/README.md", "ups.md"), ("docs/cards/README.md", "ups.md"),
+                        ("docs/admin/dashboards.md", "cards/ups.md"), ("SECURITY.md", "ups.md"), ("CHANGELOG.md", "ups.md")):
+        assert needle in (root / doc).read_text(encoding="utf-8"), doc
