@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .oids import BY_NAME, ENUMS, OIDS
+from .oids import ENUMS, Oid, fields, profile
 
-# sane limits; a value outside them is dropped rather than shown
+# sane limits on the shown value; outside them it is dropped rather than shown
 LIMITS = {
     "battery_pct": (0, 100), "load_pct": (0, 200), "battery_temp_c": (-40, 120),
     "battery_v": (0, 600), "input_v": (0, 600), "input_v_max": (0, 600), "input_v_min": (0, 600),
     "output_v": (0, 600), "input_hz": (30, 90), "output_hz": (30, 90), "output_a": (0, 500),
+    "output_w": (0, 100000),
     "runtime_s": (0, 10 * 365 * 86400), "on_battery_s": (0, 10 * 365 * 86400),
 }
 _MAX_TEXT = 80
@@ -23,7 +24,7 @@ _MAX_TEXT = 80
 @dataclass
 class UpsReading:
     values: dict[str, object] = field(default_factory=dict)
-    #: names the card did not answer (absent object), for the admin page
+    #: normalised fields the card did not answer, for the admin page
     missing: list[str] = field(default_factory=list)
 
     def get(self, name: str):
@@ -51,9 +52,8 @@ def _number(raw) -> float | None:
     return v if v == v and abs(v) != float("inf") else None
 
 
-def convert(name: str, raw):
+def convert(spec: Oid, raw):
     """One raw value to its shown form, or None."""
-    spec = BY_NAME[name]
     if raw is None:
         return None
     if spec.kind in ("text", "date"):
@@ -61,25 +61,26 @@ def convert(name: str, raw):
     n = _number(raw)
     if n is None:
         return None
+    if spec.kind == "enum":
+        return ENUMS[spec.enum].get(int(n), f"unknown ({int(n)})")
     if spec.kind == "ticks":      # hundredths of a second
         n = n / 100.0
-    elif spec.kind == "enum":
-        table = ENUMS[name]
-        return table.get(int(n), f"unknown ({int(n)})")
-    lo, hi = LIMITS.get(name, (None, None))
+    n = round(n * spec.scale, 2)
+    lo, hi = LIMITS.get(spec.field, (None, None))
     if lo is not None and not (lo <= n <= hi):
         return None
-    return round(n * spec.scale, 2)
+    return n
 
 
-def build(raw: dict[str, object]) -> UpsReading:
-    """``raw`` maps an OID name to the value the card returned (absent = not answered)."""
+def build(raw: dict[str, object], make: str = "apc") -> UpsReading:
+    """``raw`` maps an OID name of ``make``'s profile to the value the card returned (absent = no answer).
+    The first object of a field that gives a usable value wins."""
     out = UpsReading()
-    for o in OIDS:
-        if o.name not in raw:
-            out.missing.append(o.name)
+    for o in profile(make):
+        if o.field in out.values or o.name not in raw:
             continue
-        v = convert(o.name, raw[o.name])
+        v = convert(o, raw[o.name])
         if v is not None:
-            out.values[o.name] = v
+            out.values[o.field] = v
+    out.missing = [f for f in fields(make) if f not in out.values]
     return out

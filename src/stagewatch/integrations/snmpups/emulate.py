@@ -1,7 +1,7 @@
 """A simulated Smart-UPS for ``--emulate`` and tests: mains, a power cut, battery drain, recovery.
 
 Deterministic from the time passed in, so tests need no clock. Returns the same raw dict the real
-client returns (numbers are the card's own units: ticks are hundredths of a second).
+client returns for the ``apc`` profile (numbers are the card's own units: ticks are hundredths of a second).
 """
 
 from __future__ import annotations

@@ -9,7 +9,7 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass
 
-from .oids import OIDS
+from .oids import profile
 
 AUTH_PROTOCOLS = ("none", "md5", "sha", "sha224", "sha256", "sha384", "sha512")
 PRIV_PROTOCOLS = ("none", "des", "aes128", "aes192", "aes256")
@@ -93,8 +93,13 @@ def _value(v):
         return str(v)
 
 
-async def poll(host: str, auth: SnmpAuth, port: int = 161, timeout: float = 3.0, retries: int = 1,
-               engine=None) -> dict[str, object]:
+async def poll(host: str, auth: SnmpAuth, make: str = "apc", port: int = 161, timeout: float = 3.0,
+               retries: int = 1, engine=None) -> dict[str, object]:
+    """The raw answers by OID name of ``make``'s profile (``apc``, ``rfc1628`` or ``eaton``)."""
+    try:
+        table = profile(make)
+    except ValueError:
+        raise UpsError("Unknown UPS make") from None
     if not is_private(host):
         raise UpsError("Use a private network address")
     hl = _hl()
@@ -103,12 +108,12 @@ async def poll(host: str, auth: SnmpAuth, port: int = 161, timeout: float = 3.0,
     engine = engine or hl.SnmpEngine()
     try:
         target = await hl.UdpTransportTarget.create((host, port), timeout=timeout, retries=retries)
-        pending = list(OIDS)
+        pending = list(table)
         raw: dict[str, object] = {}
         asked = 0
-        while pending and asked < 40:
+        while pending and asked < 60:
             batch, pending = pending[:CHUNK], pending[CHUNK:]
-            while batch and asked < 40:
+            while batch and asked < 60:
                 asked += 1
                 err, status, index, binds = await hl.get_cmd(
                     engine, data, target, hl.ContextData(),
@@ -137,3 +142,18 @@ async def poll(host: str, auth: SnmpAuth, port: int = 161, timeout: float = 3.0,
                 engine.close_dispatcher()
             except Exception:
                 pass
+
+
+async def poll_auto(host: str, auth: SnmpAuth, **kw) -> tuple[str, dict[str, object]]:
+    """Try the standard MIB, then APC's: returns (make, raw) for the first that gives a status or a
+    battery reading. Raises ``UpsError`` if neither does."""
+    last: UpsError | None = None
+    for make in ("rfc1628", "apc"):
+        try:
+            raw = await poll(host, auth, make=make, **kw)
+        except UpsError as e:
+            last = e
+            continue
+        if any(k in raw for k in ("output_status", "battery_pct")):
+            return make, raw
+    raise last or UpsError("No usable UPS readings from this card")
