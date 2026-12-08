@@ -63,6 +63,8 @@ from ..integrations.shelly.push import PushError
 from ..integrations.shelly.http import ShellyError
 from ..integrations.rme import InUse as RmeInUse, probe_message as rme_probe_message
 from ..integrations.rme.client import TEXT as RME_TEXT, RmeError
+from ..integrations.snmpups import InUse as UpsInUse
+from ..integrations.snmpups.client import UpsError
 from ..integrations.witmotion import scan as wm_scan
 from ..core.updater import RateLimited, Updater, message_for
 from ..core.clockset import ClockError, ClockSetter
@@ -631,6 +633,41 @@ class RmePatchBody(BaseModel):
         if _has_hidden_chars(v):
             raise ValueError("Use plain text")
         return v
+
+
+class UpsBody(BaseModel):
+    """POST/PUT /api/admin/ups: a UPS network card. Read-only: Stagewatch only asks for readings. The
+    community string and the SNMPv3 keys are write-only: empty leaves the saved one alone."""
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    host: str | None = Field(None, min_length=1, max_length=64)
+    port: StrictInt | None = Field(None, ge=1, le=65535)
+    name: str | None = Field(None, max_length=40)
+    area: str | None = Field(None, max_length=40)
+    make: str | None = Field(None, max_length=16)
+    version: str | None = Field(None, max_length=3)
+    community: str | None = Field(None, max_length=64)
+    user: str | None = Field(None, max_length=64)
+    auth_protocol: str | None = Field(None, max_length=8)
+    auth_key: str | None = Field(None, max_length=128)
+    priv_protocol: str | None = Field(None, max_length=8)
+    priv_key: str | None = Field(None, max_length=128)
+    poll_s: StrictInt | None = Field(None, ge=5, le=300)
+    clear_secrets: StrictBool = False
+    id: str | None = Field(None, max_length=40)      # test only: borrow this saved unit's secrets for empty ones
+
+    @field_validator("name", "area", "user")
+    @classmethod
+    def _plain(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if _has_hidden_chars(v):
+            raise ValueError("Use plain text")
+        return v
+
+    def data(self) -> dict:
+        return self.model_dump(exclude_none=True, exclude={"clear_secrets", "id"})
 
 
 class ShellyChannelBody(BaseModel):
@@ -1763,6 +1800,16 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         integ = hub.integrations.get("rme")
         return integ.admin_status() if integ is not None else {"units": [], "max_units": 0, "emulate": hub.emulate}
 
+    def ups_integ():
+        integ = hub.integrations.get("snmpups")
+        if integ is None:
+            raise HTTPException(404, "UPS integration not loaded")
+        return integ
+
+    def ups_admin() -> dict:
+        integ = hub.integrations.get("snmpups")
+        return integ.admin_status() if integ is not None else {"units": [], "max_units": 0, "emulate": hub.emulate}
+
     def globcon_admin() -> dict:
         integ = hub.integrations.get("globcon")
         state = integ.admin_status() if integ is not None else {"running": False, "status": "off"}
@@ -1818,6 +1865,8 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             "shelly": shelly_admin(),
             # RME interfaces card: the units (addresses are admin-only; there are no passwords, the units have no login).
             "rme": rme_admin(),
+            # UPS network cards: the units (addresses are admin-only; community strings and keys only "set").
+            "ups": ups_admin(),
             "power_tree": ptree.admin_view(hub.config),
             # Sound level card: the values that can be chosen, and what is running (no addresses).
             "spl": spl_admin(),
@@ -2435,6 +2484,74 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             await rme_integ().remove(unit_id)
         except LookupError:
             raise HTTPException(404, "No such RME unit") from None
+        return {"ok": True}
+
+    # UPS network cards. Read-only: Stagewatch asks for readings (SNMP GET) and never sends a setting or a
+    # command. Addresses must be private-network IP addresses. Community strings and keys never come back.
+    ups_last: dict[str, float] = {"test": -1e9, "save": -1e9}
+    ups_inflight: list[int] = [0]
+    app.state.ups_clock = time.monotonic        # a test replaces this; nothing else does
+
+    def ups_rate_limit(bucket: str = "save") -> None:
+        """Test and Save each at most one every 2 seconds; at most two card reads open for the admin at once."""
+        now = app.state.ups_clock()
+        if now - ups_last[bucket] < 2.0 or ups_inflight[0] >= 2:
+            raise HTTPException(429, "Wait a moment and try again. Nothing has been changed.")
+        ups_last[bucket] = now
+
+    @app.get("/api/admin/ups", dependencies=[Depends(require_admin)])
+    async def ups_list():
+        return ups_admin()
+
+    @app.post("/api/admin/ups/test", dependencies=admin_deps)
+    async def ups_test(body: UpsBody):
+        """Read a card once without saving it: make, model, firmware and name. Fixed-text failures; the address
+        and secrets typed are never repeated and no serial number is returned."""
+        ups_rate_limit("test")
+        port = body.port or 161
+        # Test makes the server contact an address: keep it to the SNMP port and the ports of saved units.
+        if port != 161 and all(c.port != port for c in hub.config.ups_devices):
+            return {"ok": False, "message": "Use port 161, the usual SNMP port."}
+        ups_inflight[0] += 1
+        try:
+            info = await ups_integ().test(body.data(), body.id or "")
+        except UpsError as exc:
+            return {"ok": False, "message": str(exc)}
+        finally:
+            ups_inflight[0] -= 1
+        return {"ok": True, **info}
+
+    @app.post("/api/admin/ups", dependencies=admin_deps)
+    async def ups_add(body: UpsBody):
+        ups_rate_limit("save")
+        if not body.host:
+            raise HTTPException(422, "Enter the address of the UPS card.")
+        try:
+            cfg = await ups_integ().add(body.data())
+        except UpsError as exc:
+            raise HTTPException(422, f"{exc}. Nothing has been changed.") from None
+        except UpsInUse as exc:
+            raise HTTPException(409, f"{exc}. Nothing has been changed.") from None
+        return {"id": cfg.id}
+
+    @app.put("/api/admin/ups/{unit_id}", dependencies=admin_deps)
+    async def ups_update(unit_id: str, body: UpsBody):
+        try:
+            await ups_integ().update(unit_id, body.data(), body.clear_secrets)
+        except LookupError:
+            raise HTTPException(404, "No such UPS") from None
+        except UpsError as exc:
+            raise HTTPException(422, f"{exc}. Nothing has been changed.") from None
+        except UpsInUse as exc:
+            raise HTTPException(409, f"{exc}. Nothing has been changed.") from None
+        return {"ok": True}
+
+    @app.delete("/api/admin/ups/{unit_id}", dependencies=admin_deps)
+    async def ups_delete(unit_id: str):
+        try:
+            await ups_integ().remove(unit_id)
+        except LookupError:
+            raise HTTPException(404, "No such UPS") from None
         return {"ok": True}
 
     # Shelly power meters. Read-only toward the meters: Stagewatch asks for readings (two GET requests,

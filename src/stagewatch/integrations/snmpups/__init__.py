@@ -20,12 +20,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ...core.config import UpsDeviceConfig
+from ...core.config import UPS_MAX_UNITS, UpsDeviceConfig, _plain_text
 from ...core.model import Device, Entity, Kind, Status, UNITS, slugify
 from ...core.plugin import Integration, Manifest
 from ..rme.mapping import LEVEL_ALERT, LEVEL_ADVISORY, MarkerPolicy
 from . import emulate, parse
-from .client import SnmpAuth, UpsError, poll, poll_auto
+from .client import SnmpAuth, UpsError, is_private, poll, poll_auto
 from .parse import UpsReading
 
 log = logging.getLogger(__name__)
@@ -110,8 +110,13 @@ def seed_emulate_ups(config) -> bool:
     return True
 
 
-# a poll function returns (make, raw): injectable so tests need no network
-PollFn = Callable[..., "asyncio.Future"]
+class InUse(Exception):
+    """The address, the name or the room for another UPS is not available. The message is fixed text."""
+
+
+SECRETS = ("community", "auth_key", "priv_key")
+EDITABLE = ("name", "area", "host", "port", "make", "version", "community", "user", "auth_protocol", "auth_key",
+            "priv_protocol", "priv_key", "poll_s")
 
 
 async def real_poll(unit_cfg: UpsDeviceConfig) -> tuple[str, dict]:
@@ -349,6 +354,109 @@ class SnmpUpsIntegration(Integration):
             self.hub._alarm_changed(changes)
 
     # ---------------------------------------------------------------- admin
+    def _build(self, uid: str, data: dict, base: UpsDeviceConfig | None = None, clear_secrets: bool = False) -> UpsDeviceConfig:
+        """A validated config from what the admin typed. A secret left empty keeps the saved one (``base``);
+        ``clear_secrets`` empties them. Raises ``UpsError`` with fixed text: no value is ever repeated."""
+        merged = base.model_dump() if base is not None else {"id": uid}
+        for key, value in data.items():
+            if key not in EDITABLE or value is None:
+                continue
+            if key in SECRETS and value == "" and base is not None:
+                continue
+            merged[key] = value
+        if clear_secrets:
+            for key in SECRETS:
+                merged[key] = "" if key != "community" else "public"
+        merged["name"] = _plain_text(merged.get("name", ""), 40)
+        merged["area"] = _plain_text(merged.get("area", ""), 40)
+        try:
+            cfg = UpsDeviceConfig.model_validate(merged)
+            auth_of(cfg).validate()
+            if not is_private(cfg.host):
+                raise UpsError("Use a private network address")
+        except UpsError:
+            raise
+        except ValueError:
+            raise UpsError("Check the address and the SNMP settings") from None
+        return cfg
+
+    async def test(self, data: dict, uid: str = "") -> dict:
+        """Look at a card without saving it: one read. Fixed-text failures; no address, secret or serial number
+        is returned. ``uid`` borrows a saved unit's secrets for the ones left empty."""
+        base = next((c for c in self.hub.config.ups_devices if c.id == uid), None) if uid else None
+        cfg = self._build(uid or "test", data, base)
+        if self.emulate:
+            raw = emulate.raw_at(0)
+            make = cfg.make if cfg.make != "auto" else "apc"
+        else:
+            fn = self._poll_fn or real_poll
+            make, raw = await fn(cfg)
+        reading = parse.build(raw, make)
+        if reading.get("output_status") is None and reading.get("battery_pct") is None:
+            raise UpsError("The card answered but gave no UPS readings")
+        return {"make": make, "model": reading.get("model") or "", "firmware": reading.get("firmware") or "",
+                "name": reading.get("name") or "", "readings": len(reading.values)}
+
+    async def add(self, data: dict) -> UpsDeviceConfig:
+        async with self._lock:
+            cfgs = self.hub.config.ups_devices
+            if len(cfgs) >= UPS_MAX_UNITS:
+                raise InUse(f"There is room for {UPS_MAX_UNITS} UPS units. Remove one first")
+            display = _plain_text(data.get("name") or "", 40) or "UPS"
+            base = slugify(display)[:36]
+            uid, n = base, 2
+            taken = {c.id for c in cfgs}
+            while uid in taken or f"ups_{uid}" in self.hub.devices:
+                uid, n = f"{base}_{n}", n + 1
+            cfg = self._build(uid, data)
+            if any((c.host, c.port) == (cfg.host, cfg.port) for c in cfgs):
+                raise InUse("That UPS has already been added")
+            cfgs.append(cfg)
+            self.hub.save_config()
+        await self.apply()
+        return cfg
+
+    async def update(self, uid: str, data: dict, clear_secrets: bool = False) -> UpsDeviceConfig:
+        async with self._lock:
+            cfgs = self.hub.config.ups_devices
+            idx = next((i for i, c in enumerate(cfgs) if c.id == uid), None)
+            if idx is None:
+                raise LookupError
+            cfg = self._build(uid, data, cfgs[idx], clear_secrets)
+            if any(c.id != uid and (c.host, c.port) == (cfg.host, cfg.port) for c in cfgs):
+                raise InUse("That UPS has already been added")
+            cfgs[idx] = cfg
+            self.hub.save_config()
+        await self.apply()
+        return cfg
+
+    async def remove(self, uid: str) -> None:
+        async with self._lock:
+            cfg = next((c for c in self.hub.config.ups_devices if c.id == uid), None)
+            if cfg is None:
+                raise LookupError
+            self.hub.config.ups_devices.remove(cfg)
+            self.hub.save_config()
+        await self.apply()
+
+    def admin_status(self) -> dict:
+        """For the admin page only (addresses are shown there and nowhere public). Secrets are only 'set'."""
+        units = []
+        for c in self.hub.config.ups_devices:
+            u = self._units.get(c.id)
+            units.append({
+                "id": c.id, "name": c.name or (u.name() if u else "UPS"), "area": c.area, "host": c.host, "port": c.port,
+                "make": c.make, "make_in_use": (u.make if u else ""), "version": c.version, "user": c.user,
+                "auth_protocol": c.auth_protocol, "priv_protocol": c.priv_protocol, "poll_s": c.poll_s,
+                "community_set": bool(c.community), "auth_key_set": bool(c.auth_key), "priv_key_set": bool(c.priv_key),
+                "status": (self.hub.devices[f"ups_{c.id}"].status.value if f"ups_{c.id}" in self.hub.devices else "initializing"),
+                "detail": (u.detail if u else ""), "phase": (u.phase if u else "starting"),
+                "on_battery": (u.reading.on_battery if u and u.reading else None),
+                "battery_pct": (u.reading.get("battery_pct") if u and u.reading else None),
+                "missing": (list(u.reading.missing) if u and u.reading else []),
+            })
+        return {"units": units, "max_units": UPS_MAX_UNITS, "emulate": self.emulate}
+
     def info(self) -> dict:
         d = super().info()
         d["units"] = [{"id": u.cfg.id, "name": u.name(), "make": u.make or u.cfg.make, "phase": u.phase,
