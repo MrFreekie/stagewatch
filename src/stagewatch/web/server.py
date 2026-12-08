@@ -1784,6 +1784,9 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             dev["noise_psk"] = "set" if dev.get("noise_psk") else ""
         for dev in cfg.get("rme_devices", []):   # an RME unit's serial number: only "set / not set" (the address is admin-only)
             dev["serial"] = "set" if dev.get("serial") else ""
+        for dev in cfg.get("ups_devices", []):   # a UPS card's SNMP secrets: only "set / not set"
+            for key in ("community", "auth_key", "priv_key"):
+                dev[key] = "set" if dev.get(key) else ""
         cfg.get("spl", {}).pop("password", None)   # Smaart's API password: only "set / not set" (spl.password_set)
         esp =hub.integrations.get("esphome")
         return {
