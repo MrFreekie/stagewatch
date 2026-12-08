@@ -14,6 +14,7 @@ dependencies = [
     "bleak>=1.0.0",
     "fastapi>=0.142.0",
     "ifaddr>=0.2.0",
+    "pysnmp>=7.1.35",
     "python-osc>=1.10.2",
     "pyyaml>=6.0.3",
     "tzdata>=2026.4",
