@@ -1380,6 +1380,8 @@ class ClientQueue(asyncio.Queue):
     """A WebSocket client's outgoing queue that also counts the JSON bytes waiting in it, so a
     stalled client can't make the server hold an unbounded amount of memory."""
 
+    overflowed = False   # set when a message was dropped for this client: it is closed so it can resync
+
     def _init(self, maxsize):
         super()._init(maxsize)
         self.bytes = 0
@@ -1411,6 +1413,7 @@ class LiveFeed:
         self.hub = hub
         self.clients: set[asyncio.Queue] = set()
         self._dirty: dict[str, Entity] = {}
+        self._stale_sent: dict[str, bool] = {}   # each entity's stale flag as last sent to the screens
         self._task: asyncio.Task | None = None
         hub.bus.subscribe("*", self._on_event)
 
@@ -1430,6 +1433,9 @@ class LiveFeed:
         for q in clients:
             # dead/slow client: drop its messages rather than grow forever (by count or bytes)
             if q.qsize() > CLIENT_QUEUE_MAX_MESSAGES or getattr(q, "bytes", 0) + size > CLIENT_QUEUE_MAX_BYTES:
+                # This screen has missed messages (an alarm, a reload). It must not carry on as if it had not:
+                # its connection is closed when it catches up, and the page reconnects to a fresh snapshot.
+                q.overflowed = True
                 continue
             if isinstance(q, ClientQueue):
                 q.put_sized(msg, size)
@@ -1482,19 +1488,41 @@ class LiveFeed:
         elif topic in ("device_removed", "config", "show"):
             self._send_all({"type": "reload"})
 
+    def _mark_stale_changes(self, now: float) -> None:
+        """A reading goes stale by the passage of time, not by a new message: a silent sensor sends nothing, so
+        nothing would tell an open screen. Queue every entity whose stale flag has changed since it was last sent."""
+        seen = self._stale_sent
+        for e in list(self.hub.entities.values()):
+            stale = e.is_stale(now, self.hub.stale_after_for(e))
+            if seen.get(e.id) is not stale:
+                seen[e.id] = stale
+                self._dirty[e.id] = e
+        for gone in [i for i in seen if i not in self.hub.entities]:
+            del seen[gone]
+
     async def _flush_loop(self) -> None:
         while True:
             await asyncio.sleep(STATE_FLUSH_S)
-            if not self._dirty or not self.clients:
+            try:
+                if self.clients:
+                    self._mark_stale_changes(time.time())
+                if not self._dirty or not self.clients:
+                    self._dirty.clear()
+                    continue
+                now = time.time()
+                stale_after = self.hub.config.site.stale_after_s
+                entities = [self.hub.entity_dict(e, now, stale_after) for e in self._dirty.values()]
                 self._dirty.clear()
-                continue
-            now = time.time()
-            stale_after = self.hub.config.site.stale_after_s
-            entities = [self.hub.entity_dict(e, now, stale_after) for e in self._dirty.values()]
-            self._dirty.clear()
-            self._send_all({"type": "states", "now": now, "entities": entities,
-                            "site": {**self.hub.site_meta, "time": self.hub.site_time(now),
-                                     "schedule_warn": self.hub.schedule_warn()}})
+                for d in entities:
+                    self._stale_sent[d["id"]] = bool(d.get("stale"))
+                self._send_all({"type": "states", "now": now, "entities": entities,
+                                "site": {**self.hub.site_meta, "time": self.hub.site_time(now),
+                                         "schedule_warn": self.hub.schedule_warn()}})
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad batch must not stop the live feed for every screen
+                self._dirty.clear()
+                log.exception("Could not send a batch of readings; the feed carries on")
 
 
 # -------------------------------------------------------------------- app
@@ -2140,6 +2168,11 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         ids = [t.id for t in body]
         if len(ids) != len(set(ids)):
             raise HTTPException(422, "Threshold ids must be unique")
+        for t in body:
+            if t.enabled and t.above is None and t.below is None:
+                raise HTTPException(422, "Give the limit an Above or a Below value, or switch it off. Nothing has been changed.")
+            if t.above is not None and t.below is not None and t.below >= t.above:
+                raise HTTPException(422, "The Below value must be lower than the Above value. Nothing has been changed.")
         old = {t.id: t for t in hub.config.thresholds}
         targets = {t.id for t in hub.config.actions.targets}
         for t in body:
@@ -3861,7 +3894,11 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
 
         async def sender():
             while True:
-                await websocket.send_json(await queue.get())
+                item = await queue.get()
+                if getattr(queue, "overflowed", False):
+                    await websocket.close(code=1013)   # "try again later": the page reconnects and resyncs
+                    return
+                await websocket.send_json(item)
 
         send_task = asyncio.create_task(sender())
         try:

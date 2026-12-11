@@ -1024,26 +1024,54 @@ SW.fmtDuration = function (seconds, roundUp) {
 };
 
 // Live feed with automatic reconnect (server restarts, Wi-Fi blips).
-SW.connect = function (query, onMessage, onStatus) {
+SW.connect = function (query, onMessage, onStatus, opts) {
+  // The server answers every ping, so a healthy feed is never quiet for long. If nothing at all has been
+  // heard for `silentMs` the connection is treated as dead (a half-open socket after a Wi-Fi roam never
+  // closes by itself): the page says so and reconnects at once.
+  const silentMs = (opts && opts.silentMs) || 40000;
+  const now = (opts && opts.now) || (() => Date.now());
+  const Socket = (opts && opts.WebSocket) || WebSocket;
   let ws = null;
   let delay = 1000;
   let pingTimer = null;
+  let watchTimer = null;
+  let heard = now();
+  const stop = () => { clearInterval(pingTimer); clearInterval(watchTimer); };
   const open = () => {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${location.host}/ws${query || ""}`);
-    ws.onopen = () => {
+    const mine = new Socket(`${proto}//${location.host}/ws${query || ""}`);
+    ws = mine;
+    heard = now();
+    mine.onopen = () => {
+      if (ws !== mine) return;
       delay = 1000;
+      heard = now();
       onStatus(true);
-      pingTimer = setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 15000);
+      pingTimer = setInterval(() => mine.readyState === 1 && mine.send('{"type":"ping"}'), 15000);
+      watchTimer = setInterval(() => {
+        if (ws !== mine || now() - heard < silentMs) return;
+        stop();                       // silent for too long: drop this socket and start again
+        ws = null;
+        mine.onmessage = mine.onclose = mine.onerror = null;
+        try { mine.close(); } catch (e) { /* already gone */ }
+        onStatus(false);
+        open();
+      }, Math.min(5000, silentMs / 2));
     };
-    ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
-    ws.onclose = () => {
+    mine.onmessage = (ev) => {
+      heard = now();
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }   // one bad frame is skipped, never a thrown error
+      onMessage(msg);
+    };
+    mine.onclose = () => {
+      if (ws !== mine) return;
       onStatus(false);
-      clearInterval(pingTimer);
+      stop();
       setTimeout(open, delay);
       delay = Math.min(delay * 2, 10000);
     };
-    ws.onerror = () => ws.close();
+    mine.onerror = () => mine.close();
   };
   open();
   return { send: (obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj)) };

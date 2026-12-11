@@ -111,6 +111,7 @@ class Hub:
         self.sun = SunWatch()
         self._sun_flagged: list[str] = []
         self._sun_out: set[str] = set()   # flagged sensors kept out of the temperature average now
+        self._tick_logged: dict[str, float] = {}   # when each failing tick step was last logged (once a minute)
         self._ema_sigs: dict[str, tuple] = {}
         self.average_info: dict[str, dict] = {}   # admin only (see _average_info)
         self._tasks: list[asyncio.Task] = []
@@ -419,11 +420,12 @@ class Hub:
         if entity is None:
             return
         ts = ts if ts is not None else time.time()
+        # Anything that is not a finite number is "not available", never a number: a failed sensor read can
+        # arrive as NaN or infinity, and one such value must not reach the screens, the history or an alarm.
+        ok = isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool) and math.isfinite(raw_value)
+        raw_value = float(raw_value) if ok else None
         if entity.kind == Kind.SOUND_LEVEL or entity.locked_equipment:
-            # Recorded exactly as the measurement software or meter sent it: no calibration offset, no
-            # maths. Anything that is not a finite number is "not available", never a number.
-            ok = isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool) and math.isfinite(raw_value)
-            raw_value = float(raw_value) if ok else None
+            # Recorded exactly as the measurement software or meter sent it: no calibration offset, no maths.
             offset = 0.0
         else:
             offset = self.calibration_for(entity).offset
@@ -638,13 +640,19 @@ class Hub:
         range_issues: list[str] = []
         if temp is not None:
             p = pressure if pressure is not None else acoustics.pressure_at_altitude_pa(site.altitude_m)
-            values["site.speed_of_sound"] = acoustics.speed_of_sound(
-                temp, rh if rh is not None else 50.0, p)
-            # Outside the formula's tested range the value is still shown and used; dashboards
-            # add a quiet "approximate" note. No alarm.
-            range_issues = acoustics.speed_of_sound_range_issues(temp, p)
-            if rh is not None:
-                values["site.dew_point"] = acoustics.dew_point_c(temp, rh)
+            try:
+                values["site.speed_of_sound"] = acoustics.speed_of_sound(
+                    temp, rh if rh is not None else 50.0, p)
+                # Outside the formula's tested range the value is still shown and used; dashboards
+                # add a quiet "approximate" note. No alarm.
+                range_issues = acoustics.speed_of_sound_range_issues(temp, p)
+                if rh is not None:
+                    values["site.dew_point"] = acoustics.dew_point_c(temp, rh)
+            except (ValueError, ZeroDivisionError, OverflowError):
+                # A reading the formulas cannot take (a pressure of 0 Pa, an absurd temperature) leaves these
+                # derived values "not available"; the readings themselves and the alarms carry on.
+                values["site.speed_of_sound"] = values["site.dew_point"] = None
+                log.warning("Speed of sound and dew point not available for %.1f C and %.0f Pa", temp, p)
         try:
             self._baro_block = self.baro.update(now, pressure, temp)
         except Exception:  # noqa: BLE001 - never stop the tick over the barometer
@@ -662,18 +670,32 @@ class Hub:
                 self.recorder.record_state(entity_id, value, now)
             self.bus.publish("state", entity)
 
+    def _tick_step(self, name: str, fn, *args) -> None:
+        """Run one step of the tick. A failing step is logged (once a minute per step) and never stops the
+        steps after it: one bad reading must not stop the alarms, the schedule or the limits."""
+        try:
+            fn(*args)
+        except Exception:  # noqa: BLE001 - never stop the tick over one step
+            now = time.monotonic()
+            if now - self._tick_logged.get(name, -1e9) >= 60:
+                self._tick_logged[name] = now
+                log.exception("Tick step %r failed; the other steps still run", name)
+
     def tick(self) -> None:
         now = time.time()
-        self._check_sleepers(now)
-        self.compute_site(now)
+        self._tick_step("sleepers", self._check_sleepers, now)
+        self._tick_step("site", self.compute_site, now)
+        self._tick_step("alarms", self._evaluate_alarms, now)
+        self._tick_step("threshold actions", self._threshold_seen)
+        self.check_schedule_markers(now)
+        self.check_actions(now)
+        self._tick_step("sound limits", self.spl_limits.tick, now)
+        self._tick_step("advice", self.advice.tick, now)
+
+    def _evaluate_alarms(self, now: float) -> None:
         changes = self.alarms.evaluate(self.config.thresholds, self.lookup, now)
         if changes:
             self._alarm_changed(changes)
-        self._threshold_seen()
-        self.check_schedule_markers(now)
-        self.check_actions(now)
-        self.spl_limits.tick(now)
-        self.advice.tick(now)
 
     def check_schedule_markers(self, now: float | None = None) -> list[Marker]:
         """Add any schedule markers that are due (never raises: a failure is logged)."""
@@ -716,11 +738,17 @@ class Hub:
     def _alarm_changed(self, changes: list[AlarmChange]) -> None:
         for change in changes:
             a = change.alarm
-            self.recorder.log_alarm(a.id, change.event, a.level,
-                                     a.message + (" (silent)" if a.silent else ""))
+            try:   # a full disk or a locked database must not stop the alarm reaching the screens
+                self.recorder.log_alarm(a.id, change.event, a.level,
+                                         a.message + (" (silent)" if a.silent else ""))
+            except Exception:  # noqa: BLE001
+                log.exception("Could not write the alarm to the history")
             if change.event == "raise" and a.level >= 2 and not a.silent:
-                marker = self.add_marker(f"ALARM: {a.message}", "alarm")
-                self._alarm_markers[a.id] = marker.id
+                try:
+                    marker = self.add_marker(f"ALARM: {a.message}", "alarm")
+                    self._alarm_markers[a.id] = marker.id
+                except Exception:  # noqa: BLE001
+                    log.exception("Could not add the alarm marker")
             elif change.event == "clear":
                 # Cleared without an acknowledge: its marker stays visible.
                 self._alarm_markers.pop(a.id, None)
