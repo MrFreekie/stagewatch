@@ -82,6 +82,9 @@ These are advice, and the cards say so:
   channel type is not confirmed, and the live meters should be compared with GLOBCON's own screen).
 - **The RME card cannot spot a silent stall by itself.** It relies on Stagewatch's link to the unit
   going away. Compare it with the unit's own display if the numbers stop moving.
+- **The UPS card has not been tried on a real network card.** The readings come from the published APC, Eaton and
+  standard UPS layouts and were checked with simulated answers only, so some may be empty or off on a real card.
+  Compare it with the UPS's own display. Three-phase UPS and a card's temperature and humidity probe are not read.
 - **Bluetooth tilt sensors** have not yet been run on a Raspberry Pi, and Windows is untested.
 - **Not yet tested on real kit:** the Wi-Fi card, the Condensation risk card, the header internet icon,
   OSC output to a real receiver, and the Clock card's helper on a real Pi. Each page for these says so.
@@ -94,6 +97,9 @@ These are advice, and the cards say so:
 - **The Admin page is protected by a PIN only.** There are no user accounts.
 - **Some kit has no login at all.** RME units accept changes from any device on their network, so keep
   their network separate. Stagewatch sends them nothing.
+- **UPS network cards on SNMP v1 or v2c send their community string as plain text.** Use a read-only string on a
+  private network, and SNMP v3 where the card supports it. Stagewatch keeps the string and any v3 keys as plain text in
+  its config file and never shows them back. It only reads: it cannot switch or shut down a UPS.
 - **The Wi-Fi card shows its password** to every dashboard that has the card. Use it for guest or crew
   internet only, never the network your show equipment runs on.
 - **Channel names on the RME card are shown on every dashboard that has it.** Put nothing private in one.

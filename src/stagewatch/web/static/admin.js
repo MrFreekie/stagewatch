@@ -1030,6 +1030,145 @@
       h("p", { class: "muted" }, `To add a unit, use the Add integration tile on the Integrations tab (up to ${(admin.rme || {}).max_units || ra.MAX} units).`));
   }
 
+  // ------------------------------------------------------------ UPS network cards
+  // UPS cards (APC, Eaton or any make with the standard UPS MIB). Read-only: Stagewatch only asks for readings
+  // and sends nothing else. The community string and the SNMPv3 keys are write-only: never shown back, only
+  // "set". Addresses are shown here and nowhere public. The words live in ups-admin.js (SW.upsAdmin).
+  const upsUnits = () => ((admin.ups || {}).units) || [];
+  const upsSelect = (opts, value, label) => {
+    const el = h("select", { class: "touch", "aria-label": label }, opts.map(([v, t]) => h("option", { value: v }, t)));
+    el.value = value;
+    return el;
+  };
+  // The shared fields. `u` is a saved unit (for the edit tile) or null. Returns the nodes and a reader.
+  function upsFields(u) {
+    const ua = SW.upsAdmin, was = u || {};
+    const host = h("input", { class: "touch", maxlength: "64", autocomplete: "off", spellcheck: "false", placeholder: "e.g. 192.168.1.60", value: was.host || "", "aria-label": "UPS card address" });
+    const port = h("input", { class: "num touch", type: "number", min: "1", max: "65535", placeholder: "161", value: was.port && was.port !== 161 ? was.port : "", "aria-label": "Port (usually 161)" });
+    const make = upsSelect(ua.MAKES, was.make || "auto", "Make");
+    const version = upsSelect(ua.VERSIONS, was.version || "2c", "SNMP version");
+    const community = h("input", { class: "touch", type: "password", maxlength: "64", autocomplete: "new-password", spellcheck: "false", placeholder: was.community_set ? "Set (leave empty to keep)" : "e.g. public", "aria-label": "Read-only community string" });
+    const user = h("input", { class: "touch", maxlength: "64", autocomplete: "off", spellcheck: "false", value: was.user || "", "aria-label": "SNMPv3 user" });
+    const authProto = upsSelect(ua.AUTH, was.auth_protocol || "sha", "Authentication protocol");
+    const authKey = h("input", { class: "touch", type: "password", maxlength: "128", autocomplete: "new-password", placeholder: was.auth_key_set ? "Set (leave empty to keep)" : "8 characters or more", "aria-label": "Authentication key" });
+    const privProto = upsSelect(ua.PRIV, was.priv_protocol || "aes128", "Encryption protocol");
+    const privKey = h("input", { class: "touch", type: "password", maxlength: "128", autocomplete: "new-password", placeholder: was.priv_key_set ? "Set (leave empty to keep)" : "8 characters or more", "aria-label": "Encryption key" });
+    const poll = h("input", { class: "num touch", type: "number", min: "5", max: "300", placeholder: "10", value: was.poll_s && was.poll_s !== 10 ? was.poll_s : "", "aria-label": "Seconds between readings" });
+    const v12 = h("div", {}, field("Read-only community string", community));
+    const v3 = h("div", {}, field("SNMPv3 user", user),
+      h("div", { class: "row" }, field("Authentication", authProto), field("Authentication key", authKey)),
+      h("div", { class: "row" }, field("Encryption", privProto), field("Encryption key", privKey)));
+    const sync = () => { v12.hidden = !ua.usesCommunity(version.value); v3.hidden = !ua.usesUser(version.value); };
+    version.onchange = sync;
+    sync();
+    const read = () => ({ host: val(host), port: port.value, make: make.value, version: version.value, community: community.value,
+      user: val(user), auth_protocol: authProto.value, auth_key: authKey.value, priv_protocol: privProto.value, priv_key: privKey.value, poll_s: poll.value });
+    const wipe = () => { community.value = authKey.value = privKey.value = ""; };
+    const node = h("div", {},
+      h("div", { class: "row" }, field("Card address (an IP address on your local network)", host), field("Make", make)),
+      h("div", { class: "row" }, field("SNMP version", version)),
+      v12, v3,
+      h("details", { class: "card-about" }, h("summary", {}, "Advanced"),
+        h("div", { class: "row" }, field("Port (usually 161)", port), field("Seconds between readings (5 to 300)", poll))));
+    return { node, read, wipe };
+  }
+  let upsTest = null;   // the last Test result for the Add form: {view} (kept across a re-render)
+  function upsAddForm(onDone) {
+    const ua = SW.upsAdmin;
+    const f = upsFields(null);
+    const name = h("input", { maxlength: "40", placeholder: "Uses the UPS's own name", "aria-label": "Name for this UPS" });
+    const area = h("input", { maxlength: "40", placeholder: "e.g. Rack room", "aria-label": "Area" });
+    const result = h("div", { class: "ups-test-result", role: "status" });
+    const save = h("button", { class: "primary touch", disabled: true }, "Save UPS");
+    const saveHint = h("span", { class: "muted" }, "Press Test first: Save works once the card answers.");
+    const setSave = (off) => { save.disabled = off; SW.slot(saveHint, !off); };
+    const show = (view) => {
+      if (!view) { result.replaceChildren(); setSave(true); return; }
+      result.replaceChildren(...view.lines.map((l, i) => h("p", { class: i === 0 && view.warn ? "warn-text" : (i === 0 ? "" : "muted") }, i === 0 && view.warn ? `▲ ${l}` : l)));
+      if (view.ok && view.name && val(name) === "") name.value = view.name;
+      setSave(!view.ok);
+    };
+    const test = h("button", { class: "touch", onclick: async () => {
+      const v = f.read(), bad = ua.check(v, null);
+      if (bad) { show({ ok: false, warn: true, lines: [bad, "Nothing has been changed."] }); return; }
+      upsTest = null; show(null);
+      result.replaceChildren(h("p", { class: "muted" }, "Asking the card…"));
+      try {
+        const view = ua.testView(await api("POST", "/api/admin/ups/test", ua.body(v)));
+        upsTest = { view };
+        show(view);
+      } catch (err) { show({ ok: false, warn: true, lines: [err.message || "Could not test that address.", "Nothing has been changed."] }); }
+    } }, "Test");
+    save.onclick = () => run(() => api("POST", "/api/admin/ups", Object.assign(ua.body(f.read()), { name: val(name), area: val(area) })), "UPS added")
+      .then(() => { upsTest = null; f.wipe(); if (onDone) onDone(); return refresh(); }, () => {});
+    setSave(true);
+    if (upsTest && upsTest.view) show(upsTest.view);
+    return h("div", {},
+      f.node,
+      h("div", { class: "row" }, test), result,
+      field("Name (optional)", name), field("Area (optional)", area),
+      h("p", { class: "notice" }, ua.SECURITY),
+      h("p", { class: "muted hint" }, ua.NOTE),
+      h("p", { class: "muted hint" }, "Tip: give the card a fixed address so it stays where Stagewatch expects it. SNMP v3 is the safest choice if the card supports it."),
+      h("div", { class: "row sw-dlg-actions" }, saveHint, h("span", { class: "grow" }), save));
+  }
+  function upsUnitTile(u) {
+    const ua = SW.upsAdmin;
+    const ss = SW.deviceStatus({ status: u.status, status_detail: u.detail }, snap.now);
+    const name = h("input", { value: u.name, maxlength: "40", "aria-label": `${u.name} name` });
+    const area = h("input", { value: u.area, maxlength: "40", "aria-label": `${u.name} area` });
+    const f = upsFields(u);
+    const put = (body, msg) => run(() => api("PUT", `/api/admin/ups/${encodeURIComponent(u.id)}`, body), msg).then(() => { f.wipe(); return refresh(); }, () => {});
+    const status = h("span", { class: `status ${ss.cls}`, title: ss.title, "data-ups-chip": u.id }, ss.text);
+    const detail = h("div", { class: "muted", style: "font-size:12px", "data-ups-detail": u.id }, [u.detail, ua.facts(u)].filter(Boolean).join(" · "));
+    const test = h("button", { class: "small touch", onclick: async () => {
+      const v = f.read(), bad = ua.check(v, u);
+      if (bad) { toast(bad, true); return; }
+      try {
+        const view = ua.testView(await api("POST", "/api/admin/ups/test", ua.body(v, { id: u.id })));
+        toast(view.lines[0], !view.ok);
+      } catch (err) { toast(err.message || "Could not test that address.", true); }
+    } }, "Test");
+    return h("div", { class: "ups-admin-unit", "data-ups-unit": u.id },
+      h("div", { class: "row" }, h("strong", {}, u.name), status),
+      detail,
+      u.missing && u.missing.length && u.phase === "up" ? h("div", { class: "muted", style: "font-size:12px" }, `This card gave no reading for: ${u.missing.slice(0, 8).join(", ")}${u.missing.length > 8 ? ", …" : ""}`) : null,
+      h("div", { class: "row" }, field("Name", name), field("Area", area)),
+      h("details", { class: "card-about" }, h("summary", {}, "Connection settings"),
+        f.node,
+        h("p", { class: "muted hint" }, "Keys and community strings are never shown. Leave a box empty to keep the saved one."),
+        h("div", { class: "row" },
+          test,
+          h("button", { class: "small touch", onclick: () => {
+            const v = f.read(), bad = ua.check(v, u);
+            if (bad) { toast(bad, true); return; }
+            put(Object.assign(ua.body(v), { name: val(name), area: val(area) }), "Saved");
+          } }, "Save connection"),
+          h("button", { class: "small touch", onclick: () => confirm("Forget the saved community string and SNMPv3 keys?") && put({ clear_secrets: true }, "Secrets cleared") }, "Clear saved secrets"))),
+      h("div", { class: "row" },
+        h("button", { class: "small touch", onclick: () => put({ name: val(name), area: val(area) }, "Saved") }, "Save name"),
+        h("button", { class: "small danger touch", onclick: () => confirm(ua.removeText(u.name)) && run(() => api("DELETE", `/api/admin/ups/${encodeURIComponent(u.id)}`), "Removed").then(refresh, () => {}) }, "Remove")));
+  }
+  // Status and detail of a unit's tile, in place (text only, so nothing typed is lost).
+  function upsRefreshUnit(u) {
+    const q = (a) => document.querySelector(`[${a}="${CSS.escape(u.id)}"]`);
+    const chipEl = q("data-ups-chip"), det = q("data-ups-detail");
+    if (!chipEl || !det) return;
+    const ss = SW.deviceStatus({ status: u.status, status_detail: u.detail }, snap.now);
+    chipEl.className = `status ${ss.cls}`; chipEl.title = ss.title; chipEl.textContent = ss.text;
+    det.textContent = [u.detail, SW.upsAdmin.facts(u)].filter(Boolean).join(" · ");
+  }
+  function upsCard() {
+    const ua = SW.upsAdmin, units = upsUnits();
+    return SW.card("UPS network cards",
+      h("p", { class: "muted" }, "Reads each UPS network card you add (APC, Eaton or any make with the standard UPS MIB): mains or battery, battery charge and runtime, load, and the input and output volts and hertz. The readings appear as Equipment devices and never count towards the site averages. Changes such as going onto battery are marked on the timeline. Stagewatch only reads: it cannot switch an outlet, start a test or shut the UPS down. It is not a protection system."),
+      h("p", { class: "notice" }, ua.SECURITY),
+      admin.emulate ? h("p", { class: "notice" }, "Emulate mode: the UPS is simulated, so any private address will \"find\" a simulated UPS. It goes onto battery for two minutes every ten.")
+        : h("p", { class: "notice" }, ua.NOTE),
+      units.length ? h("div", { class: "ups-admin-units" }, units.map(upsUnitTile)) : h("p", { class: "muted" }, "No UPS cards yet."),
+      h("p", { class: "muted" }, `To add a UPS, use the Add integration tile on the Integrations tab (up to ${(admin.ups || {}).max_units || ua.MAX} units).`));
+  }
+
   // Power card calculations: the demand window and the generator size suggestion. Advisory only: the figures
   // are worked out from measured demand and change nothing on any meter or generator.
   function powerSiteCard() {
@@ -2203,6 +2342,7 @@
       // One entry per device: always addable; each has its own add form, and is edited on its own card.
       { key: "shelly", name: "Shelly power meter", badge: "shelly-badge.svg", device: true, form: (prefill, done) => shellyAddForm(done) },
       { key: "rme", name: "RME interface", badge: "rme-badge.png", device: true, form: (prefill, done) => rmeAddForm(done) },
+      { key: "ups", name: "UPS network card", badge: "", device: true, form: (prefill, done) => upsAddForm(done) },
       { key: "esphome", name: "ESPHome node", badge: "", device: true, form: (prefill, done) => adoptForm(prefill || {}, done) },
       // Bluetooth sensors have no address to type here: they are found and set up on their own card.
       { key: "witmotion", name: "WitMotion tilt sensors", badge: "witmotion-badge.png", device: true, form: (prefill, done) => h("div", {},
@@ -2296,6 +2436,9 @@
     const rmes = rmeUnits();
     if (rmes.length) tiles.push({ key: "rme", name: "RME interfaces", badge: "rme-badge.png", detail: plural(rmes.length, "unit"),
       open: () => openCard("rme"), hint: "Open the RME interfaces card" });
+    const upss = upsUnits();
+    if (upss.length) tiles.push({ key: "ups", name: "UPS network cards", badge: "", detail: `${upss.length} UPS`,
+      open: () => openCard("ups"), hint: "Open the UPS network cards card" });
     const nodes = nodeList();
     if (nodes.length) tiles.push({ key: "esphome", name: "ESPHome nodes", badge: "", detail: plural(nodes.length, "node"),
       open: () => openCard("nodes"), hint: "Open the ESPHome nodes card on the Sensors and nodes tab" });
@@ -3172,6 +3315,9 @@
     rme() {
       return SW.rmeAdmin.chipInput(rmeUnits(), snap.now);
     },
+    ups() {
+      return SW.upsAdmin.chipInput(upsUnits(), snap.now);
+    },
     pihost() {
       return piHostInfo() ? Object.assign(SW.sourceInput.smaart(devOf("pi_host"), entsOf("pi_host")), { source: "pihost" }) : null;
     },
@@ -3336,6 +3482,7 @@
         ((admin.shelly || {}).meters || []).length ? chip(foldCard(shellyCard(), "shelly", false), "shelly") : null,
         foldCard(shellyReceiverCard(), "shellyreceiver", false),
         rmeUnits().length ? chip(foldCard(rmeCard(), "rme", false), "rme") : null,
+        upsUnits().length ? chip(foldCard(upsCard(), "ups", false), "ups") : null,
         ((admin.shelly || {}).meters || []).length ? foldCard(powerSiteCard(), "powersite", false) : null,
         (((admin.shelly || {}).meters || []).length || ((admin.config || {}).power_points || []).length) ? foldCard(powerTreeCard(), "powertree", false) : null,
         foldCard(barometerCard(), "barometer", false),
@@ -3422,6 +3569,8 @@
           admin.globcon = live.globcon;
           admin.rme = live.rme;
           if (rmeUnits().length === document.querySelectorAll("[data-rme-unit]").length) rmeUnits().forEach(rmeRefreshUnit);   // text only: nothing typed is lost
+          admin.ups = live.ups;
+          if (upsUnits().length === document.querySelectorAll("[data-ups-unit]").length) upsUnits().forEach(upsRefreshUnit);   // text only: nothing typed is lost
           admin.witmotion = live.witmotion;
           document.querySelectorAll("[data-wm-status]").forEach((el) => el.replaceChildren(...wmStatusNodes(Number(el.dataset.wmStatus))));   // text only: nothing typed is lost
           if (ot) ot.replaceChildren(...ontimeStatusLines(admin).map((l) => h("p", {}, l)));

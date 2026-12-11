@@ -516,6 +516,90 @@ class RmeDeviceConfig(_Model):
         return _RME_SERIAL_RE.sub("", v)[:64] if isinstance(v, str) else ""
 
 
+UPS_MAX_UNITS = 4
+UPS_MAKES = ("auto", "apc", "rfc1628", "eaton")
+UPS_VERSIONS = ("1", "2c", "3")
+UPS_AUTH = ("none", "md5", "sha", "sha224", "sha256", "sha384", "sha512")
+UPS_PRIV = ("none", "des", "aes128", "aes192", "aes256")
+
+
+class UpsDeviceConfig(_Model):
+    """A UPS network card (APC, Eaton or any make with the standard UPS MIB) the admin added. Read-only:
+    Stagewatch only asks for readings (SNMP GET) and never sends a setting or command. ``host`` is an IP
+    address on a private network (checked again at every poll). ``community``, ``auth_key`` and ``priv_key``
+    are secrets: never shown back to the admin page or any dashboard (only "set / not set"). Additive with
+    defaults: no schema bump. An older build ignores the list and drops it on its next save."""
+    id: str = Field(max_length=40)
+    host: str = Field(max_length=64)
+    port: int = Field(161, ge=1, le=65535)
+    name: str = Field("", max_length=40)
+    area: str = Field("", max_length=40)
+    make: str = "auto"
+    version: str = "2c"
+    community: str = Field("public", max_length=64)
+    user: str = Field("", max_length=64)
+    auth_protocol: str = "sha"
+    auth_key: str = Field("", max_length=128)
+    priv_protocol: str = "aes128"
+    priv_key: str = Field("", max_length=128)
+    poll_s: int = Field(10, ge=5, le=300)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _slug(cls, v):
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("id needed")
+        return slugify(v)[:40]
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        try:
+            return str(ipaddress.ip_address((v or "").strip()))
+        except ValueError:
+            raise ValueError("address must be an IP address") from None
+
+    @field_validator("port", "poll_s", mode="before")
+    @classmethod
+    def _num(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("must be a number")
+        return v
+
+    @field_validator("name", "area", "user", mode="before")
+    @classmethod
+    def _text(cls, v):
+        return _plain_text(v, 64)
+
+    @field_validator("make")
+    @classmethod
+    def _make(cls, v: str) -> str:
+        if v not in UPS_MAKES:
+            raise ValueError("unknown UPS make")
+        return v
+
+    @field_validator("version")
+    @classmethod
+    def _version(cls, v: str) -> str:
+        if v not in UPS_VERSIONS:
+            raise ValueError("SNMP version must be 1, 2c or 3")
+        return v
+
+    @field_validator("auth_protocol")
+    @classmethod
+    def _auth(cls, v: str) -> str:
+        if v not in UPS_AUTH:
+            raise ValueError("unknown authentication protocol")
+        return v
+
+    @field_validator("priv_protocol")
+    @classmethod
+    def _priv(cls, v: str) -> str:
+        if v not in UPS_PRIV:
+            raise ValueError("unknown encryption protocol")
+        return v
+
+
 # Sensor accuracy ("Accuracy ±"), stored in canonical units (degC, %RH, Pa) per kind. The upper
 # bounds are what the admin API accepts (a datasheet figure above this is a typing slip). A value
 # outside them in a saved file is ignored when averaging.
@@ -1539,6 +1623,8 @@ class Config(_Model):
     shelly_sensors: list[ShellySensorConfig] = Field(default_factory=list)
     # RME units (read-only status listening). Additive, no schema bump; salvage keeps each valid entry.
     rme_devices: list[RmeDeviceConfig] = Field(default_factory=list)
+    # UPS network cards (read-only SNMP polling). Additive, no schema bump; salvage keeps each valid entry.
+    ups_devices: list[UpsDeviceConfig] = Field(default_factory=list)
     power_site: PowerSiteConfig = Field(default_factory=PowerSiteConfig)
     # Power distribution tree: points with no meter (generator, grid supply, intake units). Meters and circuits
     # carry their own role, number and upstream. Additive: no schema bump; salvage keeps each valid point.
@@ -1667,6 +1753,41 @@ class Config(_Model):
             kept.append(d)
         if len(kept) < len(v):
             log.warning("RME units: %d duplicate or surplus entr%s left out", len(v) - len(kept), "y" if len(v) - len(kept) == 1 else "ies")
+        return kept
+
+    @field_validator("ups_devices", mode="before")
+    @classmethod
+    def _lenient_ups(cls, v):
+        """On load: an entry that cannot be read is left out (the rest stay), and a list that is not a list
+        is empty. Logs a count only, never a value (an entry holds secrets)."""
+        if not isinstance(v, list):
+            if v is not None:
+                log.warning("UPS units: the saved list was not usable and was reset")
+            return []
+        kept, dropped = [], 0
+        for item in v:
+            try:
+                kept.append(item if isinstance(item, UpsDeviceConfig) else UpsDeviceConfig.model_validate(item))
+            except Exception:  # noqa: BLE001 - any unreadable entry is simply left out
+                dropped += 1
+        if dropped:
+            log.warning("UPS units: %d unreadable entr%s left out", dropped, "y" if dropped == 1 else "ies")
+        return kept
+
+    @field_validator("ups_devices")
+    @classmethod
+    def _ups_unique_and_capped(cls, v: list) -> list:
+        """Later duplicates (same id or same address and port) are dropped and the list cut to
+        UPS_MAX_UNITS. Logs a count only."""
+        seen_id, seen_host, kept = set(), set(), []
+        for d in v:
+            if d.id in seen_id or (d.host, d.port) in seen_host or len(kept) >= UPS_MAX_UNITS:
+                continue
+            seen_id.add(d.id)
+            seen_host.add((d.host, d.port))
+            kept.append(d)
+        if len(kept) < len(v):
+            log.warning("UPS units: %d duplicate or surplus entr%s left out", len(v) - len(kept), "y" if len(v) - len(kept) == 1 else "ies")
         return kept
 
     @field_validator("power_points")
