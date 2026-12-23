@@ -1936,3 +1936,45 @@ body.layout-wall .ups-big { font-size: 88px; }
 body.layout-wall .ups-row { font-size: 30px; }
 body.layout-wall .ups-bar { height: 22px; }
 .ups-row[hidden], .ups-notes[hidden], .ups-cause[hidden] { display: none; }   /* the display rules above would otherwise win over [hidden] */
+
+/* Amplifier card (amps.js). Words and symbols always go with colour; an offline amplifier is dimmed and struck through. */
+.amp-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.amp-grid[data-n="1"] { grid-template-columns: minmax(0, 1fr); }
+.amp-grid[data-n="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.amp-tile { background: var(--panel-2); border: 1px solid var(--grid); border-left: 6px solid var(--grid); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.amp-tile.amp-ok { border-left-color: var(--ok); }
+.amp-tile.amp-check { border-left-color: var(--warn); }
+.amp-tile.amp-fault { border-left-color: var(--alert); }
+.amp-tile.amp-offline, .amp-tile.amp-starting, .amp-tile.amp-standby { border-left-color: var(--muted); }
+.amp-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.amp-title { min-width: 0; }
+.amp-name { font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
+.amp-mode { margin-left: 8px; font-size: 12px; color: var(--muted); text-transform: capitalize; }
+.amp-status { font-size: 16px; font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
+.amp-sym { margin-right: 6px; }
+.amp-check .amp-status, .amp-fault .amp-status { text-decoration: underline; text-underline-offset: 4px; }
+.amp-chans { list-style: none; margin: 6px 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.amp-chan { border: 1px solid var(--grid); border-radius: 6px; padding: 3px 5px; font-size: 13px; display: flex; flex-direction: column; min-width: 0; }
+.amp-chan-n { color: var(--muted); font-size: 11px; }
+.amp-chan-s { font-weight: 600; overflow-wrap: anywhere; }
+.amp-chan-bad { border-color: var(--alert); font-weight: 800; }
+.amp-live { font-size: 11px; font-weight: 700; color: var(--warn); }
+.amp-row { display: flex; align-items: center; gap: 10px; font-size: 14px; padding: 2px 0; min-width: 0; }
+.amp-label { flex: 0 0 64px; color: var(--muted); }
+.amp-val { min-width: 0; overflow-wrap: anywhere; }
+.amp-notes { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; }
+.amp-note { padding: 2px 0; overflow-wrap: anywhere; }
+.amp-alert { font-weight: 800; }
+.amp-age { margin: 8px 0 0; font-size: 14px; font-weight: 700; }
+.amp-age.amp-quiet { font-size: 13px; font-weight: 400; color: var(--muted); }
+.amp-foot { margin: 10px 0 0; font-size: 12px; }
+.amp-dim > :not(.amp-head):not(.amp-age) { opacity: .5; }
+.amp-dim .amp-chans { text-decoration: line-through; text-decoration-thickness: 2px; }
+body.layout-phone .amp-grid { grid-template-columns: minmax(0, 1fr); }
+body.layout-wall .amp-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+body.layout-wall .amp-name { font-size: 30px; }
+body.layout-wall .amp-mode { display: none; }
+body.layout-wall .amp-status { font-size: 26px; }
+body.layout-wall .amp-chan { font-size: 20px; }
+body.layout-wall .amp-row { font-size: 24px; }
+.amp-row[hidden], .amp-notes[hidden], .amp-mode[hidden] { display: none; }   /* the display rules above would otherwise win over [hidden] */
