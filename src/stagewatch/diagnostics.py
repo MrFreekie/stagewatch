@@ -21,7 +21,7 @@ REDACTED = "[redacted]"
 
 # Key names (split into words on _ - . and camelCase) that mark a secret.
 SECRET_WORDS = {"pin", "psk", "pass", "passwd", "password", "passphrase", "secret", "token", "key", "apikey",
-                "hash", "credential", "credentials", "auth", "cookie", "session", "salt", "digest"}
+                "hash", "credential", "credentials", "auth", "cookie", "session", "salt", "digest", "community"}
 B64_KEY_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])")
 PBKDF2_RE = re.compile(r"pbkdf2[_a-z0-9]*\$\d+\$[A-Za-z0-9+/=_-]+\$[A-Za-z0-9+/=_-]+", re.I)
 # "password: hunter2", "noise_psk=abc", "PIN 1234" style pairs in free text (key kept, value removed).
@@ -51,6 +51,8 @@ def redact_config(obj, known: tuple[str, ...] = (), _key: str = ""):
     if isinstance(obj, dict):
         if _key == "shelly_devices":   # a meter's address and hardware address stay out of the bundle
             obj = {k: (REDACTED if k in ("host", "mac") and v else v) for k, v in obj.items()}
+        if _key == "ups_devices":      # a UPS card's address stays out of the bundle (its secrets are redacted by name)
+            obj = {k: (REDACTED if k == "host" and v else v) for k, v in obj.items()}
         if _key == "rme_devices":      # a unit's address and serial number stay out of the bundle too
             obj = {k: (REDACTED if k in ("host", "serial") and v else v) for k, v in obj.items()}
         return {k: redact_config(v, known, str(k)) for k, v in obj.items()}

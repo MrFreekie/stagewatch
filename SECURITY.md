@@ -26,6 +26,11 @@ Only the latest release on the Stable channel (and the current Nightly) receive 
 - RME units (12Mic and similar) have no authentication: they accept changes from any device on their network,
   including gain and 48 V. Keep the AVB and control network separate. Stagewatch sends no commands or settings; it only
   opens the link and answers the unit's keep-alive. It holds no unit credentials (see [RME interfaces](docs/integrations/rme.md)).
+- UPS network cards are read over SNMP and only read: Stagewatch sends GET requests and nothing that changes a setting,
+  an outlet or the UPS. SNMP v1 and v2c send the community string as plain text, so use a read-only string on a private
+  network, or SNMP v3. The community string and v3 keys are stored as plain text in the config file (like the Wi-Fi
+  password), are never shown back in Admin or sent to a dashboard, and are left out of the diagnostics download. The
+  card's address must be a private network address (see [UPS network cards](docs/integrations/ups.md)).
 
 - **Internet icon.** Every 5 minutes Stagewatch sends one plain request to github.com (the host the updater already
   uses) with no site name, version or other identifying detail. It can be turned off in Admin, **Internet check**.

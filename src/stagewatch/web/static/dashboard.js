@@ -1153,6 +1153,31 @@
     if (views.some((v) => v.dim || v.state === "starting")) rmeC.timer = setTimeout(renderRme, 10000);
   }
 
+  // ------------------------------------------------------ UPS
+  // One tile per UPS from the "ups_units" message (SW.ups, ups.js). The server sends a message when something
+  // changes; a ten-second tick keeps "last heard N ago" honest while a UPS is away. Nothing here sounds or
+  // sends anything to a UPS.
+  const upsC = { timer: null, ui: null, at: 0, status: null };
+  function stopUps() { if (upsC.timer) { clearTimeout(upsC.timer); upsC.timer = null; } }
+  function renderUps() {
+    stopUps();
+    const card = $("ups-card");
+    const units = SW.ups.units(state.ups);
+    if (!has("ups_units") || !units.length) { card.hidden = true; return; }
+    card.hidden = false;
+    if (!upsC.ui) {
+      upsC.ui = SW.ups.createUi();
+      card.append(...upsC.ui.nodes);
+      upsC.status = addCardStatus(card, "ups");
+    }
+    const layout = (state.dash && state.dash.layout) || "tablet";
+    const views = upsC.ui.update(units, Math.max(0, Date.now() / 1000 - upsC.at), layout);
+    const now = serverNow();
+    upsC.status.update(SW.sourceInput.ups(units, now), now);
+    setClass(card, `card ${SW.ups.cardClass(views)}`.trim());
+    if (views.some((v) => v.dim || v.state === "starting")) upsC.timer = setTimeout(renderUps, 10000);
+  }
+
   // --------------------------------------------------------- equipment  // Readings from sensors whose role is Equipment (an amp rack, a power supply): never part of
   // any site average. Grouped by node; each reading shows its value with the unit, goes dim with
   // its age when stale, and carries the calibration asterisk. Text is set with textContent only.
@@ -1164,6 +1189,8 @@
     for (const e of Object.values(state.entities)) {
       // RME units: only the core temperature here; the power supplies are On / Off words on the RME card.
       if (e.kind === "contact" && (state.devices[e.device_id] || {}).integration === "rme") continue;
+      // UPS cards: shown on the UPS card when this dashboard has it; otherwise their readings stay here.
+      if (has("ups_units") && (state.devices[e.device_id] || {}).integration === "snmpups") continue;
       if (!SW.isEquipment(e) || e.kind === "signal_strength" || e.kind === "battery" || SW.isBatteryVolts(e)) continue;
       // Inclinometers: only their body temperature, and only when Admin asks for it.
       const wmPub = (state.devices[e.device_id] || {}).witmotion;
@@ -2009,6 +2036,8 @@
     globcon_meters: { el: cardEl("globcon_meters"), wide: true, render: () => renderGlobcon("globcon_meters"), empty: () => !state.globcon },
     // RME units. Hidden while none is set up (the server sends null).
     rme_units: { el: cardEl("rme_units"), wide: true, render: renderRme, empty: () => !SW.rme.units(state.rme).length },
+    // UPS cards. Hidden while none is set up (the server sends null).
+    ups_units: { el: cardEl("ups_units"), wide: true, render: renderUps, empty: () => !SW.ups.units(state.ups).length },
     // Power meters (Shelly). Hidden while no meter has been added (renderPower keeps it in step).
     power: { el: cardEl("power"), wide: true, render: renderPower, empty: () => !Object.keys(state.devices).some((k) => state.devices[k].category === "meter") },
     // Power tree. Shows its own empty note until a tree is set up (renderPowerTree keeps it in step).
@@ -2183,6 +2212,7 @@
     state.ontimeRundown = msg.ontime_rundown || null; // likewise
     state.globcon = msg.globcon_meters || null;       // likewise
     state.rme = msg.rme_units || null; rmeC.at = Date.now() / 1000;   // likewise: null while no RME unit is set up
+    state.ups = msg.ups_units || null; upsC.at = Date.now() / 1000;   // likewise: null while no UPS is set up
     state.advice = msg.advice || null;                // FOH advice block (drift paths, air-loss positions)
     state.isAdmin = msg.is_admin;
     savedDash = msg.dashboard;
@@ -2211,6 +2241,7 @@
     if (!has("ontime_rundown")) stopOntimeRundown();
     if (!gcIds().length) stopGlobcon();
     if (!has("rme_units")) stopRme();
+    if (!has("ups_units")) stopUps();
     syncSchedule();
     if (PREVIEW && state.isAdmin) {
       previewStrip();
@@ -2275,6 +2306,7 @@
     if (!has("ontime_rundown")) stopOntimeRundown();
     if (!gcIds().length) stopGlobcon();
     if (!has("rme_units")) stopRme();
+    if (!has("ups_units")) stopUps();
     syncSchedule();
   }
   if (PREVIEW) window.addEventListener("message", onDraft);
@@ -2334,6 +2366,7 @@
       case "ontime_timer": state.ontimeTimer = msg; if (has("ontime_timer")) renderOntimeTimer(); break;
       case "globcon_meters": state.globcon = msg; renderGlobconAll(); break;
       case "rme_units": state.rme = msg; rmeC.at = Date.now() / 1000; if (has("rme_units")) renderRme(); break;
+      case "ups_units": state.ups = msg; upsC.at = Date.now() / 1000; if (has("ups_units")) renderUps(); break;
       case "advice":   // the same block as the snapshot's; the cards patch their cells in place
         state.advice = { drift_ref: msg.drift_ref, air_ref: msg.air_ref, resolution: msg.resolution, paths: msg.paths || [], positions: msg.positions || [] };
         if (has("alignment_drift")) renderDrift();

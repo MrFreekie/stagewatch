@@ -18,6 +18,7 @@ This is the one table of integrations. Other pages link here rather than repeati
 | Smaart | Rational Acoustics | Up to three sound level values that Smaart reports | Yes | Sound level | Tested live on Smaart Suite 9.6.4. Other Smaart versions are not tested. Port 26000 is the usual example: confirm it on your Smaart | [Smaart](smaart.md) |
 | DirectOut GLOBCON | DirectOut | Channel level meters, names and mute state of one controller | Yes | DirectOut GLOBCON | Names, layers and live meters checked on one real controller. Compare the levels with GLOBCON's own screen. The scale for each channel type is not yet confirmed | [GLOBCON](globcon.md) |
 | RME interfaces (12Mic) | RME | Core temperature, the two power supplies, clock source and lock, preset, AVB streams and the unit's own health words, over the local network. It sends the unit nothing | Yes | RME interfaces, Equipment | Tried on one 12Mic (firmware 2.0.1) only, from recordings of its web page. Not yet tested on other RME units. RME units have no login | [RME](rme.md) |
+| UPS network cards (APC, Eaton and others) | APC, Eaton and others | On mains or battery, battery charge and runtime, load, and input and output volts and hertz, over the local network (SNMP v1, v2c or v3). It sends the UPS nothing | Yes | UPS, Equipment | **Not tested on a real card.** Written from the published MIB layouts and checked with simulated answers only. Community strings are plain text on SNMP v1 and v2c | [UPS network cards](ups.md) |
 | Ontime | Carlos Valente (open source) | Time of day, countdown, rundown position and ahead or behind | Yes | Wall Clock, Ontime Timer, Ontime Rundown | Rolling state tested on real Ontime 4.14.0. The rest is not yet tested | [Ontime](ontime.md) |
 | OSC output | Not applicable | Nothing. It sends the site average and alarm state out | Not applicable (send only) | Not applicable | Messages built and tested. Not yet tested with a real receiver | [OSC output](osc-output.md) |
 
@@ -37,7 +38,7 @@ product's own screen before you rely on it.
 
 Stagewatch is independent and unofficial. It is **not made, approved, sponsored or supported by**
 Ontime, Rational Acoustics (Smaart), DirectOut (GLOBCON), RME, L-Acoustics, Meyer Sound, Allterco Robotics (Shelly), Bitfocus
-(Companion), the ESPHome project, or any other maker named in these guides.
+(Companion), APC and Schneider Electric, Eaton, the ESPHome project, or any other maker named in these guides.
 
 ### Names and logos
 
