@@ -95,6 +95,25 @@ def test_hub_says_the_history_was_set_aside(tmp_path):
     try:
         assert "hub:database_set_aside" in hub.alarms.active
         assert any("set aside" in m.label for m in hub.recorder.markers())
-        assert any(r["alarm_id"] == "hub" and r["event"] == "database_set_aside" for r in hub.recorder.alarm_log())
+        rows = [r for r in hub.recorder.alarm_log() if "set aside" in r["message"]]
+        assert len(rows) == 1 and rows[0]["alarm_id"] == "hub:database_set_aside"   # logged once
     finally:
         hub.recorder.close()
+
+
+def test_a_failed_migration_is_not_mistaken_for_damage(tmp_path, monkeypatch):
+    """An IntegrityError (or any other DatabaseError that is not corruption) must fail loudly and leave
+    a healthy database where it is, not set it aside and start an empty one."""
+    path = tmp_path / "h.db"
+    _good_db(path)
+
+    def boom(self):
+        raise sqlite3.IntegrityError("UNIQUE constraint failed: shows.id")
+    monkeypatch.setattr(Recorder, "_migrate", boom)
+    with pytest.raises(sqlite3.IntegrityError):
+        open_recorder(path)
+    assert list(tmp_path.glob("*corrupt*")) == []
+    monkeypatch.undo()
+    rec = open_recorder(path)               # still there, with its history
+    assert rec.quarantined_as is None and rec.raw_states("n.temp", T0, T0 + 10) == [(T0, 20.0)]
+    rec.close()

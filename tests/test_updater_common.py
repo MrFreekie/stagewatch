@@ -413,7 +413,17 @@ def test_unreadable_update_history_is_kept_and_ids_are_not_reused(tmp_path):
     good = uc.history_path(sd).read_text(encoding="utf-8")
     uc.history_path(sd).write_text(good[:-20], encoding="utf-8")   # torn write
     entry = uc.append_history(sd, {"action": "update", "result": "ok"})
-    assert entry["id"] == 3
+    assert entry["id"] == 2 + uc.HISTORY_ID_MARGIN + 1   # never an id the torn file might have held
     kept = list(sd.glob("history.corrupt-*.json"))
     assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == good[:-20]
-    assert [e["id"] for e in uc.load_history(sd)] == [3]
+    assert [e["id"] for e in uc.load_history(sd)] == [entry["id"]]
+
+
+def test_history_tear_inside_the_last_id_number_cannot_reuse_it(tmp_path):
+    sd = uc.ensure_state_dir(tmp_path)
+    for _ in range(13):
+        uc.append_history(sd, {"action": "update", "result": "ok"})
+    text = uc.history_path(sd).read_text(encoding="utf-8")
+    cut = text.rindex('"id": 12') + len('"id": 1')          # torn after the "1" of "12"
+    uc.history_path(sd).write_text(text[:cut], encoding="utf-8")
+    assert uc.append_history(sd, {"action": "update", "result": "ok"})["id"] > 12

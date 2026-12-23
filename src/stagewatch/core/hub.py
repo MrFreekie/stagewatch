@@ -89,6 +89,7 @@ class Hub:
         self._disk_free = lambda path: shutil.disk_usage(path).free   # a test replaces this
         self._disk_checked = 0.0
         self._clock_ref: tuple[float, float] | None = None
+        self._clock_step_expected_until = 0.0
         self.addons: list = []          # installed add-ons (core/addons.py), set by load_all at start-up
         self.bus = EventBus()
         self.store = ConfigStore(data_dir / "config.yaml")
@@ -136,8 +137,7 @@ class Hub:
             # Say so where the crew will see it: the log, the timeline, the show report and a notice.
             text = ("The history database was damaged, so it was set aside as "
                     f"{self.recorder.quarantined_as} and a new one was started. Earlier history is not shown")
-            self.recorder.log_alarm("hub", "database_set_aside", 0, text)
-            self.add_marker(text, "hub")
+            self.add_marker(text, "hub")   # the alarm below is what writes the log entry
             change = self.alarms.set_condition("hub:database_set_aside", True, DEVICE_OFFLINE_LEVEL, text,
                                                time.time(), silent=True)
             if change:
@@ -710,13 +710,22 @@ class Hub:
         except OSError:
             return
         low = free < LOW_DISK_BYTES
-        text = (f"Only {free // (1024 * 1024)} MB is free on the disk that holds the history. "
-                "Stagewatch cannot save readings when it is full: free some space.")
+        # The text never changes while the disk is low (a figure in it would be a new alarm-log row every
+        # five minutes); the figure goes in the log line.
+        text = ("The disk that holds the history is nearly full. Stagewatch cannot save readings when it "
+                "is full: free some space.")
         if low and "hub:low_disk" not in self.alarms.active:
-            log.error("%s", text)
+            log.error("Only %d MB is free on the disk that holds the history", free // (1024 * 1024))
         change = self.alarms.set_condition("hub:low_disk", low, DEVICE_OFFLINE_LEVEL, text, now, silent=True)
         if change:
             self._alarm_changed([change])
+
+    def expect_clock_step(self, expected: bool = True) -> None:
+        """Called (from any thread) just before the Admin clock button changes the operating system's clock,
+        and with False if that failed.  Until ``clock_stepped`` reports the step, the once-a-second check
+        leaves it alone: otherwise it could apply the same step before the button's own call does, and
+        every reading time would be moved twice."""
+        self._clock_step_expected_until = time.monotonic() + 60.0 if expected else 0.0
 
     def check_clock(self, wall: float | None = None, mono: float | None = None) -> float:
         """Notice a step of the computer's clock that nobody made through the Admin button (network time
@@ -729,6 +738,8 @@ class Hub:
         self._clock_ref = (wall, mono)
         if last is None:
             return 0.0
+        if time.monotonic() < self._clock_step_expected_until:
+            return 0.0      # the Admin clock button is changing the clock: clock_stepped() will deal with it
         step = (wall - last[0]) - (mono - last[1])
         if abs(step) < CLOCK_STEP_MIN_S:
             return 0.0
@@ -862,6 +873,7 @@ class Hub:
         timer, which a clock step does not move.
         """
         self._clock_ref = (time.time(), time.monotonic())   # this step is dealt with: do not detect it again
+        self._clock_step_expected_until = 0.0
         for entity in self.entities.values():
             if entity.updated is not None:
                 entity.updated += step_s

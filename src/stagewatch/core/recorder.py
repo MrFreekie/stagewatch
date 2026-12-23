@@ -328,14 +328,35 @@ def clean_note(note: object) -> str:
     return note
 
 
+# SQLite result codes (the low byte of an extended code) that mean the file itself is damaged.
+_SQLITE_CORRUPT, _SQLITE_NOTADB = 11, 26
+
+
+class _Damaged(sqlite3.DatabaseError):
+    """The start-up quick check found damage in a database that opened."""
+
+
+def _is_damage(exc: sqlite3.DatabaseError) -> bool:
+    if isinstance(exc, _Damaged):
+        return True
+    if isinstance(exc, (sqlite3.OperationalError, sqlite3.IntegrityError, sqlite3.ProgrammingError,
+                        sqlite3.InterfaceError, sqlite3.NotSupportedError)):
+        return False        # busy, locked, full, read-only, a failed migration step ... not damage
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        return (code & 0xFF) in (_SQLITE_CORRUPT, _SQLITE_NOTADB)
+    text = str(exc).lower()
+    return "malformed" in text or "not a database" in text
+
+
 def open_recorder(path: Path) -> Recorder:
     """Open the history database; if the file itself is damaged, set it aside and start a new one.
 
     A database that SQLite reports as "not a database" or "malformed" used to stop Stagewatch
     starting at all.  The damaged file (and its -wal/-shm) is renamed ``<name>.corrupt-<stamp>``,
-    never deleted, so it can still be sent for recovery, and a fresh database is created.  Busy,
-    locked, read-only or out-of-space conditions (``OperationalError``) and a database from a newer
-    build are not damage and are raised as before."""
+    never deleted, so it can still be sent for recovery, and a fresh database is created.  Only
+    genuine damage is treated this way: busy, locked, read-only or out-of-space conditions, a failed
+    migration step and a database from a newer build are raised as before and the file is left alone."""
     path = Path(path)
     try:
         rec = Recorder(path)
@@ -346,11 +367,11 @@ def open_recorder(path: Path) -> Recorder:
             problem = rec.quick_check()
             if problem:
                 rec.close()
-                raise sqlite3.DatabaseError(problem)
+                raise _Damaged(problem)
         return rec
-    except sqlite3.OperationalError:
-        raise
     except sqlite3.DatabaseError as exc:
+        if not _is_damage(exc):
+            raise
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         aside = path.with_name(f"{path.name}.corrupt-{stamp}")
         n = 1

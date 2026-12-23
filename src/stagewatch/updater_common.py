@@ -34,6 +34,7 @@ TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 BACKUP_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$")
 GIT_TIMEOUT = 30
 HISTORY_LIMIT = 50
+HISTORY_ID_MARGIN = 1000   # ids skipped after an unreadable history.json (see _set_aside_unreadable_history)
 
 MARKER_NAME = "stagewatch-managed.json"
 STATE_DIRNAME = "stagewatch"
@@ -335,11 +336,12 @@ def clear_pending(sd: Path, *, keep_rejected: bool = False) -> None:
 
 # ---- applying journal (launcher: written before the first change, removed once the outcome is in history) ----
 
-def write_applying(sd: Path, pending: dict, displaced: str | None = None) -> None:
-    atomic_write_json(applying_path(sd), {"pending": validate_pending(pending), "displaced": displaced})
+def write_applying(sd: Path, pending: dict, displaced: str | None = None, apply_id: str = "") -> None:
+    atomic_write_json(applying_path(sd), {"pending": validate_pending(pending), "displaced": displaced,
+                                          "apply_id": apply_id})
 
 
-def read_applying(sd: Path) -> tuple[dict, str | None] | None:
+def read_applying(sd: Path) -> tuple[dict, str | None, str] | None:
     """The interrupted apply, or None if there is none or the file is unusable (it is then set aside)."""
     p = applying_path(sd)
     if not p.exists():
@@ -349,7 +351,10 @@ def read_applying(sd: Path) -> tuple[dict, str | None] | None:
         displaced = raw.get("displaced")
         if displaced is not None and not isinstance(displaced, str):
             raise ValueError("displaced")
-        return validate_pending(raw.get("pending")), displaced
+        apply_id = raw.get("apply_id", "")
+        if not isinstance(apply_id, str):
+            raise ValueError("apply_id")
+        return validate_pending(raw.get("pending")), displaced, apply_id
     except (OSError, ValueError, AttributeError, UpdaterError):
         try:
             os.replace(p, p.with_name("applying.rejected.json"))
@@ -408,7 +413,9 @@ def _set_aside_unreadable_history(sd: Path) -> int:
         os.replace(p, aside)
     except OSError:
         pass
-    return max((int(m) for m in _HISTORY_ID_SCAN.findall(text)), default=-1)
+    found = max((int(m) for m in _HISTORY_ID_SCAN.findall(text)), default=-1)
+    # A tear can fall inside the last id number (an id of 12 read as 1), so leave a wide margin.
+    return found + HISTORY_ID_MARGIN if found >= 0 else -1
 
 
 def append_history(sd: Path, entry: dict) -> dict:

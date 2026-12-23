@@ -235,12 +235,13 @@ def _move(src: Path, displaced: Path, rel: str) -> None:
         shutil.move(str(src), str(target))
 
 
-def restore_backup(data_dir: Path, state_dir: Path, backup_id: str) -> Path:
+def restore_backup(data_dir: Path, state_dir: Path, backup_id: str, on_displaced=None) -> Path:
     """Restore a verified backup (server must be stopped).  Returns the displaced-<ts> dir.
 
     Order: verify hashes first (nothing is touched if that fails), then move the current
     DB *and its -wal/-shm*, replaced files and replaced dirs into displaced-<ts>/, then copy
-    the backup in.  Things absent from the backup are left alone.
+    the backup in.  Things absent from the backup are left alone.  ``on_displaced(path)`` is
+    called once the folder exists and before anything is moved, so a caller can journal it.
     """
     data_dir = Path(data_dir)
     m = verify_backup(data_dir, state_dir, backup_id)
@@ -251,6 +252,8 @@ def restore_backup(data_dir: Path, state_dir: Path, backup_id: str) -> Path:
         n += 1
         displaced = backups_root(data_dir) / f"displaced-{utc_stamp()}-{n}"
     displaced.mkdir(parents=True)
+    if on_displaced is not None:
+        on_displaced(displaced)
 
     top = {PurePosixPath(rel).parts[0] for rel in m["files"]}
     if DB_NAME in top:

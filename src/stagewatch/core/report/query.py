@@ -279,12 +279,12 @@ def summarise(rows: Iterable[tuple[float, float | None]], start: float, end: flo
     warmup: list[tuple[float, float | None, float]] = []   # segments held back until the spacing is known
 
     def held() -> float:
-        """How long a reading counts: ``hold``, or 2.5 of the sensor's usual spacings if that is longer
+        """How long a reading counts: ``hold``, or 2.5 of the sensor's usual spacing (the lower quartile of the last few, so an outage in the window does not count as usual) if that is longer
         (a node that sleeps five minutes between readings is not offline in between).  Three spacings
         are needed to know the usual one; before that, ``hold``."""
         if len(recent) < 3:
             return hold
-        return min(max(hold, HOLD_USUAL_FACTOR * sorted(recent)[(len(recent) - 1) // 2]), MAX_HOLD_S)
+        return min(max(hold, HOLD_USUAL_FACTOR * sorted(recent)[(len(recent) - 1) // 4]), MAX_HOLD_S)
 
     def finish(t: float, v: float | None, nxt: float) -> None:
         nonlocal gaps

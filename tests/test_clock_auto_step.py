@@ -37,3 +37,23 @@ def test_a_step_back_is_noticed_too_and_does_not_touch_the_show_start(tmp_path):
         assert hub.recorder.show_started == started
     finally:
         hub.recorder.close()
+
+
+def test_admin_clock_button_step_is_applied_once_even_if_a_tick_runs_in_between(tmp_path):
+    """The button changes the OS clock in a worker thread and queues hub.clock_stepped afterwards.  If the
+    once-a-second check ran in between it used to apply the same step first, so times moved twice."""
+    from stagewatch.core.model import Entity
+    hub = Hub(tmp_path, emulate=True)
+    try:
+        ent = Entity(id="n.temp", device_id="n", name="t", kind="temperature", unit="C")
+        hub.entities["n.temp"] = ent
+        ent.updated = 1000.0
+        hub.check_clock(wall=5000.0, mono=100.0)
+        hub.expect_clock_step()                              # the button is about to move the clock
+        hub.check_clock(wall=5000.0 + 3600 + 1, mono=101.0)  # a tick runs after the OS clock moved: left alone
+        assert ent.updated == 1000.0
+        hub.clock_stepped(3600.0)                            # the button's own bookkeeping
+        assert ent.updated == 1000.0 + 3600.0                # moved once
+        assert sum("clock changed" in m.label for m in hub.recorder.markers()) == 0
+    finally:
+        hub.recorder.close()

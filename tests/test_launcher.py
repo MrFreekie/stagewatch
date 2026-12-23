@@ -537,3 +537,56 @@ def test_a_completed_apply_leaves_no_journal(h):
     h.wait_handshake()
     assert not uc.applying_path(h.sd).exists()
     assert h.head() == h.env.shas["c2"]
+
+
+def test_failed_recovery_does_not_stop_the_launcher_or_repeat_on_every_start(h):
+    from updater_env import git
+    uc.fetch_updates(h.env.ctx)
+    c1, c2 = h.env.shas["c1"], h.env.shas["c2"]
+    pending = {"format": 1, "action": "update", "from_sha": c1, "to_sha": c2, "backup_id": None,
+               "schema_changed": False, "channel": "stable"}
+    uc.write_applying(h.sd, pending, apply_id="abc")
+    git(h.env.clone, "checkout", "-q", "--detach", c2)
+
+    def locked(_marker):
+        raise PermissionError("file is locked")
+    h.launcher.sync_fn = locked
+    h.start()
+    h.wait_handshake()                               # the server still started
+    e = h.wait_history()[0]
+    assert e["result"] == "failed" and e["reason"] == "interrupted; recovery_failed"
+    assert not uc.applying_path(h.sd).exists() and (h.sd / "applying.failed.json").exists()
+
+
+def test_a_kill_after_the_result_was_recorded_does_not_roll_back_a_good_update(h):
+    uc.fetch_updates(h.env.ctx)
+    c1, c2 = h.env.shas["c1"], h.env.shas["c2"]
+    pending = {"format": 1, "action": "update", "from_sha": c1, "to_sha": c2, "backup_id": None,
+               "schema_changed": False, "channel": "stable"}
+    from updater_env import git
+    git(h.env.clone, "checkout", "-q", "--detach", c2)        # the update was applied ...
+    uc.append_history(h.sd, {"action": "update", "result": "ok", "from_sha": c1, "to_sha": c2,
+                             "apply_id": "abc"})              # ... and recorded ...
+    uc.write_applying(h.sd, pending, apply_id="abc")          # ... but the journal was not yet removed
+    h.start()
+    h.wait_handshake()
+    assert h.head() == c2
+    assert not uc.applying_path(h.sd).exists()
+    assert len(h.history()) == 1 and h.sync_calls == []
+
+
+def test_restore_journals_the_displaced_folder_before_moving_data(tmp_path):
+    from stagewatch.backup import backups_root, create_backup, restore_backup
+    data, sd = tmp_path / "data", tmp_path / "state"
+    (data).mkdir()
+    (sd).mkdir()
+    (data / "config.yaml").write_text("v: 1\n")
+    create_backup(data, sd, "b1")
+    (data / "config.yaml").write_text("v: 2\n")
+    seen = []
+
+    def on_displaced(path):
+        seen.append((path, (data / "config.yaml").read_text(), path.is_dir()))
+    restore_backup(data, sd, "b1", on_displaced=on_displaced)
+    assert len(seen) == 1 and seen[0][0].parent == backups_root(data)
+    assert seen[0][1] == "v: 2\n" and seen[0][2]              # called before anything moved

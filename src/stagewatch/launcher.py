@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -306,6 +307,7 @@ class Launcher:
         self.child_env = child_env or {}
         self.stop_event = threading.Event()
         self.nonce = ""
+        self._apply_id = ""
         self.current: Child | None = None
         self._out = None
 
@@ -450,7 +452,8 @@ class Launcher:
             return self._start()
         # Journal first: a power cut from here until the outcome is in the history leaves HEAD on the new
         # commit with a half-synced environment; the next launcher start puts it back (_recover_interrupted).
-        uc.write_applying(self.sd, p)
+        self._apply_id = uuid.uuid4().hex   # marks this attempt's history rows (see _recover_interrupted)
+        uc.write_applying(self.sd, p, apply_id=self._apply_id)
         uc.clear_pending(self.sd)  # one-shot
         log.info("Applying %s %s -> %s", p["action"], p["from_sha"][:7], p["to_sha"][:7])
         displaced = None  # what a manual rollback's data restore moved aside
@@ -458,15 +461,17 @@ class Launcher:
             uc.checkout_detach(self.ctx, p["to_sha"])
             self.sync_fn(self.marker)
             if p["action"] == "rollback" and p["schema_changed"]:
-                displaced = backup_mod.restore_backup(self.marker.data_dir, self.sd, p["backup_id"])
-                uc.write_applying(self.sd, p, str(displaced) if displaced is not None else None)
+                # the folder is journalled before the data is moved into it, not after
+                displaced = backup_mod.restore_backup(
+                    self.marker.data_dir, self.sd, p["backup_id"],
+                    on_displaced=lambda d: uc.write_applying(self.sd, p, str(d), self._apply_id))
         except uc.UpdaterError as e:
             log.error("Apply failed: %s", e)
             return self._revert(p, e.category)
         child = self._start()
         if self._healthy(child, p["to_sha"], require_handshake=p["action"] == "update"):
             # a manual rollback that restored a data backup must say so (displaced = what it moved aside)
-            self._record(p, "ok", restored_backup=displaced is not None)
+            self._record(p, "ok", restored_backup=displaced is not None, apply_id=self._apply_id)
             uc.clear_applying(self.sd)
             return child
         log.error("Health check failed after %s", p["action"])
@@ -476,18 +481,37 @@ class Launcher:
     def _recover_interrupted(self) -> None:
         """A previous launcher was cut off (power, kill) between starting to apply an update or rollback and
         recording the outcome.  Put the install back on the commit it came from and say so in the history,
-        before the server is started on a half-changed environment."""
+        before the server is started on a half-changed environment.  Never stops the launcher starting: if
+        the recovery itself fails, the journal is set aside (so it cannot fail the same way on every start)
+        and the failure is logged and recorded."""
         found = uc.read_applying(self.sd)
         if found is None:
             return
-        p, displaced = found
-        root = backup_mod.backups_root(self.marker.data_dir)
-        path = Path(displaced) if displaced else None
-        if path is not None and (path.parent != root or not path.name.startswith("displaced-") or not path.is_dir()):
-            path = None
-        log.error("An %s was interrupted before it finished; returning to %s", p["action"], p["from_sha"][:7])
-        self._revert_state(p, "interrupted", path)
-        uc.clear_applying(self.sd)
+        p, displaced, apply_id = found
+        try:
+            if apply_id and any(e.get("apply_id") == apply_id for e in uc.load_history(self.sd)):
+                log.info("The interrupted %s had already been recorded; clearing its journal", p["action"])
+                uc.clear_applying(self.sd)
+                return                       # killed after the result was written: nothing to undo
+            self._apply_id = apply_id
+            root = backup_mod.backups_root(self.marker.data_dir)
+            path = Path(displaced) if displaced else None
+            if path is not None and (path.parent != root or not path.name.startswith("displaced-")
+                                     or not path.is_dir()):
+                path = None
+            log.error("An %s was interrupted before it finished; returning to %s", p["action"], p["from_sha"][:7])
+            self._revert_state(p, "interrupted", path)
+            uc.clear_applying(self.sd)
+        except Exception:  # noqa: BLE001 - whatever went wrong, the launcher must still start the server
+            log.exception("Could not undo the interrupted %s", p["action"])
+            try:
+                os.replace(uc.applying_path(self.sd), uc.applying_path(self.sd).with_name("applying.failed.json"))
+            except OSError:
+                pass
+            try:
+                self._record(p, "failed", "interrupted; recovery_failed", apply_id=apply_id)
+            except Exception:  # noqa: BLE001
+                log.exception("Could not record the failed recovery")
 
     def _revert(self, p: dict, reason: str, displaced: Path | None = None) -> Child:
         """Automatic return to from_sha and start the server again (see ``_revert_state``)."""
@@ -510,7 +534,8 @@ class Launcher:
             if displaced is not None:
                 backup_mod.undo_restore(self.marker.data_dir, displaced)
                 data_returned = True
-            self._record(p, "rolled_back", reason, restored_backup=restored, data_returned=data_returned)
+            self._record(p, "rolled_back", reason, restored_backup=restored, data_returned=data_returned,
+                         apply_id=self._apply_id)
         except uc.UpdaterError as e:
             log.error("Automatic rollback failed: %s", e)
             if displaced is not None and not data_returned:
@@ -520,7 +545,7 @@ class Launcher:
                 except (uc.UpdaterError, OSError):
                     log.exception("could not return displaced data from %s", displaced)
             self._record(p, "failed", f"{reason}; rollback_failed:{e.category}", restored_backup=restored,
-                         data_returned=data_returned)
+                         data_returned=data_returned, apply_id=self._apply_id)
 
     # ---- main loop ----
     def _watch_stop_request(self, done: threading.Event) -> None:
