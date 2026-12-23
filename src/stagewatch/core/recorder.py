@@ -326,16 +326,54 @@ def clean_note(note: object) -> str:
     return note
 
 
+def open_recorder(path: Path) -> Recorder:
+    """Open the history database; if the file itself is damaged, set it aside and start a new one.
+
+    A database that SQLite reports as "not a database" or "malformed" used to stop Stagewatch
+    starting at all.  The damaged file (and its -wal/-shm) is renamed ``<name>.corrupt-<stamp>``,
+    never deleted, so it can still be sent for recovery, and a fresh database is created.  Busy,
+    locked, read-only or out-of-space conditions (``OperationalError``) and a database from a newer
+    build are not damage and are raised as before."""
+    path = Path(path)
+    try:
+        return Recorder(path)
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as exc:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        aside = path.with_name(f"{path.name}.corrupt-{stamp}")
+        n = 1
+        while aside.exists():
+            aside = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+            n += 1
+        for suffix in ("", "-wal", "-shm"):
+            src = path.with_name(path.name + suffix)
+            if src.exists():
+                os.replace(src, aside.with_name(aside.name + suffix))
+        log.error("The history database %s is damaged (%s). It was kept as %s and a new, empty one "
+                  "was started. Earlier history is not shown until that file is recovered.",
+                  path.name, type(exc).__name__, aside.name)
+        rec = Recorder(path)
+        rec.quarantined_as = aside.name
+        return rec
+
+
 class Recorder:
+    quarantined_as: str | None = None   # set by open_recorder when a damaged database was set aside
+
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._db = sqlite3.connect(str(path), check_same_thread=False)
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA synchronous=NORMAL")
-        self._db.executescript(_SCHEMA)
-        self._remove_torn_safety_copies()
-        self._migrate()
+        try:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
+            self._db.executescript(_SCHEMA)
+            self._remove_torn_safety_copies()
+            self._migrate()
+        except BaseException:
+            self._db.close()  # never leave the file held open (a rename aside would fail on Windows)
+            raise
         self._pending: list[tuple[int, float, str, float | None]] = []
         self._last_written: dict[tuple[int, str], tuple[float, float | None]] = {}   # (show, entity) -> (ts, value)
         self._dropped = 0
