@@ -2121,6 +2121,11 @@ class ConfigStore:
                 if not isinstance(raw, dict) or not raw:
                     unparseable = True
                     raise ValueError("config root must be a non-empty mapping")
+                # A mapping with none of our sections is some other program's file (or a stray
+                # paste), not a config; loading it would silently reset the admin PIN.
+                if not any(k in Config.model_fields for k in raw):
+                    unparseable = True
+                    raise ValueError("config has no recognised sections")
                 self.config = Config.model_validate(migrate(raw))
             except Exception as exc:
                 reason = _describe_error(exc)  # locations/types only, never input values
@@ -2172,7 +2177,7 @@ class ConfigStore:
         try:
             data = self.path.read_bytes()
             parsed = yaml.safe_load(data.decode("utf-8"))
-            if isinstance(parsed, dict) and parsed:
+            if isinstance(parsed, dict) and any(k in Config.model_fields for k in parsed):
                 atomic_write_bytes(self.bak_path, data)
         except Exception:
             pass  # best effort: never block a save because the backup failed

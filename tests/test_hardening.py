@@ -75,7 +75,7 @@ def test_bad_current_file_never_overwrites_good_bak(tmp_path):
     assert yaml.safe_load(store.bak_path.read_text(encoding="utf-8"))["site"]["name"] == "Good"
 
 
-@pytest.mark.parametrize("bad", ["", "site: [unclosed\n", "- a\n- b\n"])
+@pytest.mark.parametrize("bad", ["", "site: [unclosed\n", "- a\n- b\n", "foo: bar\n"])
 def test_load_falls_back_to_bak_when_config_empty_or_unparseable(tmp_path, bad, caplog):
     pin = hash_pin("1234")
     store = ConfigStore(tmp_path / "config.yaml")
@@ -371,3 +371,29 @@ def test_http_probe_counts_any_http_answer_as_alive():
         srv.shutdown()
         srv.server_close()
     assert not lc.http_probe(srv.server_address[1], timeout=1)
+
+
+def test_foreign_mapping_in_config_never_resets_the_admin_pin_or_clobbers_bak(tmp_path):
+    """A file holding only another program's keys (``foo: bar``) used to load as an all-defaults
+    config with an empty PIN hash, and the next save overwrote the good .bak with it."""
+    pin = hash_pin("1234")
+    store = ConfigStore(tmp_path / "config.yaml")
+    store.config.admin.pin_hash = pin
+    store.save()
+    store.save()
+    store.path.write_text("foo: bar\n", encoding="utf-8")
+    again = ConfigStore(tmp_path / "config.yaml")
+    assert again.load().admin.pin_hash == pin
+    assert not again.recovery_required
+    # saving over a foreign file must not replace the good backup
+    store.path.write_text("foo: bar\n", encoding="utf-8")
+    store.save()
+    assert yaml.safe_load(store.bak_path.read_text(encoding="utf-8"))["admin"]["pin_hash"] == pin
+
+
+def test_foreign_mapping_without_bak_is_kept_aside_and_keeps_onboarding_closed(tmp_path):
+    store = ConfigStore(tmp_path / "config.yaml")
+    store.path.write_text("foo: bar\n", encoding="utf-8")
+    store.load()
+    assert (tmp_path / "config.invalid.yaml").read_text(encoding="utf-8") == "foo: bar\n"
+    assert store.recovery_required
