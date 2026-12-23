@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ...core.cards import KNOWN_CARDS
 from ...core.config import LA_AMP_MAX_UNITS, LaAmpConfig, _plain_text
 from ...core.model import Device, Entity, Kind, Status, slugify
 from ...core.plugin import Integration, Manifest
@@ -32,6 +33,7 @@ from .parse import AmpReading
 
 log = logging.getLogger(__name__)
 
+CARD_ID = "la_amps"
 TOPIC = "la_amps"
 RETRY_MAX_S = 60.0
 SLOW_EVERY = 6                     # the slow subtrees (info, clock) are read on every 6th poll
@@ -91,14 +93,20 @@ EDITABLE = ("name", "area", "host", "port", "poll_s")
 
 
 def seed_emulate_amps(config) -> bool:
-    """Emulate mode only: a fresh emulate config gets two simulated amps. Does nothing once amps have been
-    saved. Returns True if it changed the config."""
-    if "la_amp_devices" in config.model_fields_set or config.la_amp_devices:
+    """Emulate mode only: a fresh emulate config gets two simulated amps and the amplifier card on the stock wall
+    dashboard. Does nothing once amps have been saved or any dashboard has the card. Returns True if it changed
+    the config."""
+    if "la_amp_devices" in config.model_fields_set or config.la_amp_devices \
+            or any(CARD_ID in d.cards for d in config.dashboards):
         return False
     config.la_amp_devices = [
         LaAmpConfig(id=slugify("Amp 1"), host="192.0.2.21", name="Amp 1", area="FOH"),
         LaAmpConfig(id=slugify("Amp 2"), host="192.0.2.22", name="Amp 2", area="FOH"),
     ]
+    if CARD_ID in KNOWN_CARDS:
+        for d in config.dashboards:
+            if d.slug == "wall":
+                d.cards = [*d.cards[:1], CARD_ID, *d.cards[1:]]
     return True
 
 

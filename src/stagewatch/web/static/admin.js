@@ -1169,6 +1169,124 @@
       h("p", { class: "muted" }, `To add a UPS, use the Add integration tile on the Integrations tab (up to ${(admin.ups || {}).max_units || ua.MAX} units).`));
   }
 
+  // ------------------------------------------------------------ L-Acoustics amplifiers
+  // Read-only: Stagewatch only sends HTTP GET and nothing else. The login is write-only: kept in its own locked
+  // file, never shown back, only "login saved". Addresses are shown here and nowhere public. The words live in
+  // amps-admin.js (SW.ampAdmin).
+  const ampList = () => ((admin.la_amps || {}).amps) || [];
+  function ampFields(a) {
+    const was = a || {};
+    const host = h("input", { class: "touch", maxlength: "64", autocomplete: "off", spellcheck: "false", placeholder: "e.g. 192.168.1.101", value: was.host || "", "aria-label": "Amplifier address" });
+    const user = h("input", { class: "touch", maxlength: "128", autocomplete: "off", spellcheck: "false", placeholder: was.login_set ? "Saved (leave empty to keep)" : "e.g. admin", "aria-label": "Amplifier user name" });
+    const password = h("input", { class: "touch", type: "password", maxlength: "128", autocomplete: "new-password", placeholder: was.login_set ? "Saved (leave empty to keep)" : "Empty if authentication is off", "aria-label": "Amplifier password" });
+    const port = h("input", { class: "num touch", type: "number", min: "1", max: "65535", placeholder: "80", value: was.port && was.port !== 80 ? was.port : "", "aria-label": "Port (usually 80)" });
+    const poll = h("input", { class: "num touch", type: "number", min: "2", max: "300", placeholder: "5", value: was.poll_s && was.poll_s !== 5 ? was.poll_s : "", "aria-label": "Seconds between readings" });
+    const read = () => ({ host: val(host), port: port.value, user: val(user), password: password.value, poll_s: poll.value });
+    const wipe = () => { user.value = password.value = ""; };
+    const node = h("div", {},
+      h("div", { class: "row" }, field("Amplifier address (an IP address on your local network)", host)),
+      h("div", { class: "row" }, field("HTTP user name", user), field("HTTP password", password)),
+      h("details", { class: "card-about" }, h("summary", {}, "Advanced"),
+        h("div", { class: "row" }, field("Port (usually 80)", port), field("Seconds between readings (2 to 300)", poll))));
+    return { node, read, wipe };
+  }
+  let ampTest = null;   // the last Test result for the Add form: {view} (kept across a re-render)
+  function ampAddForm(onDone) {
+    const aa = SW.ampAdmin;
+    const f = ampFields(null);
+    const name = h("input", { maxlength: "40", placeholder: "Uses the amplifier's own name", "aria-label": "Name for this amplifier" });
+    const area = h("input", { maxlength: "40", placeholder: "e.g. FOH", "aria-label": "Area" });
+    const result = h("div", { class: "ups-test-result", role: "status" });
+    const save = h("button", { class: "primary touch", disabled: true }, "Save amplifier");
+    const saveHint = h("span", { class: "muted" }, "Press Test first: Save works once the amplifier answers.");
+    const setSave = (off) => { save.disabled = off; SW.slot(saveHint, !off); };
+    const show = (view) => {
+      if (!view) { result.replaceChildren(); setSave(true); return; }
+      result.replaceChildren(...view.lines.map((l, i) => h("p", { class: i === 0 && view.warn ? "warn-text" : (i === 0 ? "" : "muted") }, i === 0 && view.warn ? `▲ ${l}` : l)));
+      if (view.ok && view.name && val(name) === "") name.value = view.name;
+      setSave(!view.ok);
+    };
+    const test = h("button", { class: "touch", onclick: async () => {
+      const v = f.read(), bad = aa.check(v, null);
+      if (bad) { show({ ok: false, warn: true, lines: [bad, "Nothing has been changed."] }); return; }
+      ampTest = null; show(null);
+      result.replaceChildren(h("p", { class: "muted" }, "Asking the amplifier…"));
+      try {
+        const view = aa.testView(await api("POST", "/api/admin/la-amps/test", aa.body(v)));
+        ampTest = { view };
+        show(view);
+      } catch (err) { show({ ok: false, warn: true, lines: [err.message || "Could not test that address.", "Nothing has been changed."] }); }
+    } }, "Test");
+    save.onclick = () => run(() => api("POST", "/api/admin/la-amps", Object.assign(aa.body(f.read()), { name: val(name), area: val(area) })), "Amplifier added")
+      .then(() => { ampTest = null; f.wipe(); if (onDone) onDone(); return refresh(); }, () => {});
+    setSave(true);
+    if (ampTest && ampTest.view) show(ampTest.view);
+    return h("div", {},
+      f.node,
+      h("div", { class: "row" }, test), result,
+      field("Name (optional)", name), field("Area (optional)", area),
+      h("p", { class: "notice" }, aa.SECURITY),
+      h("p", { class: "muted hint" }, aa.LOGIN),
+      h("p", { class: "muted hint" }, aa.NOTE),
+      h("div", { class: "row sw-dlg-actions" }, saveHint, h("span", { class: "grow" }), save));
+  }
+  function ampTile(a) {
+    const aa = SW.ampAdmin;
+    const ss = SW.deviceStatus({ status: a.status, status_detail: a.detail }, snap.now);
+    const name = h("input", { value: a.name, maxlength: "40", "aria-label": `${a.name} name` });
+    const area = h("input", { value: a.area, maxlength: "40", "aria-label": `${a.name} area` });
+    const f = ampFields(a);
+    const put = (body, msg) => run(() => api("PUT", `/api/admin/la-amps/${encodeURIComponent(a.id)}`, body), msg).then(() => { f.wipe(); return refresh(); }, () => {});
+    const status = h("span", { class: `status ${ss.cls}`, title: ss.title, "data-amp-chip": a.id }, ss.text);
+    const detail = h("div", { class: "muted", style: "font-size:12px", "data-amp-detail": a.id }, [a.detail, aa.facts(a)].filter(Boolean).join(" · "));
+    const test = h("button", { class: "small touch", onclick: async () => {
+      const v = f.read(), bad = aa.check(v, a);
+      if (bad) { toast(bad, true); return; }
+      try {
+        const view = aa.testView(await api("POST", "/api/admin/la-amps/test", aa.body(v, { id: a.id })));
+        toast(view.lines[0], !view.ok);
+      } catch (err) { toast(err.message || "Could not test that address.", true); }
+    } }, "Test");
+    return h("div", { class: "ups-admin-unit", "data-amp-unit": a.id },
+      h("div", { class: "row" }, h("strong", {}, a.name), status),
+      detail,
+      a.missing && a.missing.length && a.phase === "up" ? h("div", { class: "muted", style: "font-size:12px" }, `This amplifier gave no reading for: ${a.missing.slice(0, 8).join(", ")}`) : null,
+      h("div", { class: "row" }, field("Name", name), field("Area", area)),
+      h("details", { class: "card-about" }, h("summary", {}, "Connection settings"),
+        f.node,
+        h("p", { class: "muted hint" }, "The saved login is never shown. Leave a box empty to keep it."),
+        h("div", { class: "row" },
+          test,
+          h("button", { class: "small touch", onclick: () => {
+            const v = f.read(), bad = aa.check(v, a);
+            if (bad) { toast(bad, true); return; }
+            put(Object.assign(aa.body(v), { name: val(name), area: val(area) }), "Saved");
+          } }, "Save connection"),
+          h("button", { class: "small touch", onclick: () => confirm("Forget the saved login?") && put({ clear_login: true }, "Login cleared") }, "Clear saved login"))),
+      h("div", { class: "row" },
+        h("button", { class: "small touch", onclick: () => put({ name: val(name), area: val(area) }, "Saved") }, "Save name"),
+        h("button", { class: "small danger touch", onclick: () => confirm(aa.removeText(a.name)) && run(() => api("DELETE", `/api/admin/la-amps/${encodeURIComponent(a.id)}`), "Removed").then(refresh, () => {}) }, "Remove")));
+  }
+  // Status and detail of an amplifier's tile, in place (text only, so nothing typed is lost).
+  function ampRefreshUnit(a) {
+    const q = (attr) => document.querySelector(`[${attr}="${CSS.escape(a.id)}"]`);
+    const chipEl = q("data-amp-chip"), det = q("data-amp-detail");
+    if (!chipEl || !det) return;
+    const ss = SW.deviceStatus({ status: a.status, status_detail: a.detail }, snap.now);
+    chipEl.className = `status ${ss.cls}`; chipEl.title = ss.title; chipEl.textContent = ss.text;
+    det.textContent = [a.detail, SW.ampAdmin.facts(a)].filter(Boolean).join(" · ");
+  }
+  function ampCard() {
+    const aa = SW.ampAdmin, list = ampList();
+    return SW.card("L-Acoustics amplifiers",
+      h("p", { class: "muted" }, "Reads each L-Acoustics amplifier you add (LA12X so far): its status, temperature, each output channel's state and faults, fans and clock. The readings appear as Equipment devices and never count towards the site averages. Faults raise quiet alarms and changes are marked on the timeline. Clip and limit are shown live on the dashboard card only and are never recorded. Stagewatch only reads: it cannot mute, change or reboot an amplifier. It is not a protection system."),
+      h("p", { class: "notice" }, aa.SECURITY),
+      admin.emulate ? h("p", { class: "notice" }, "Emulate mode: the amplifiers are simulated, so any private address will \"find\" a simulated LA12X. The second one has a channel go into protect for two minutes every ten.")
+        : h("p", { class: "notice" }, aa.NOTE),
+      list.length ? h("div", { class: "ups-admin-units" }, list.map(ampTile)) : h("p", { class: "muted" }, "No amplifiers yet."),
+      h("p", { class: "muted" }, `To add an amplifier, use the Add integration tile on the Integrations tab (up to ${(admin.la_amps || {}).max_units || aa.MAX} amplifiers).`));
+  }
+
   // Power card calculations: the demand window and the generator size suggestion. Advisory only: the figures
   // are worked out from measured demand and change nothing on any meter or generator.
   function powerSiteCard() {
@@ -2343,6 +2461,7 @@
       { key: "shelly", name: "Shelly power meter", badge: "shelly-badge.svg", device: true, form: (prefill, done) => shellyAddForm(done) },
       { key: "rme", name: "RME interface", badge: "rme-badge.png", device: true, form: (prefill, done) => rmeAddForm(done) },
       { key: "ups", name: "UPS network card", badge: "", device: true, form: (prefill, done) => upsAddForm(done) },
+      { key: "laamp", name: "L-Acoustics amplifier", badge: "", device: true, form: (prefill, done) => ampAddForm(done) },
       { key: "esphome", name: "ESPHome node", badge: "", device: true, form: (prefill, done) => adoptForm(prefill || {}, done) },
       // Bluetooth sensors have no address to type here: they are found and set up on their own card.
       { key: "witmotion", name: "WitMotion tilt sensors", badge: "witmotion-badge.png", device: true, form: (prefill, done) => h("div", {},
@@ -2439,6 +2558,9 @@
     const upss = upsUnits();
     if (upss.length) tiles.push({ key: "ups", name: "UPS network cards", badge: "", detail: `${upss.length} UPS`,
       open: () => openCard("ups"), hint: "Open the UPS network cards card" });
+    const amps = ampList();
+    if (amps.length) tiles.push({ key: "laamp", name: "L-Acoustics amplifiers", badge: "", detail: plural(amps.length, "amplifier"),
+      open: () => openCard("laamp"), hint: "Open the L-Acoustics amplifiers card" });
     const nodes = nodeList();
     if (nodes.length) tiles.push({ key: "esphome", name: "ESPHome nodes", badge: "", detail: plural(nodes.length, "node"),
       open: () => openCard("nodes"), hint: "Open the ESPHome nodes card on the Sensors and nodes tab" });
@@ -3318,6 +3440,9 @@
     ups() {
       return SW.upsAdmin.chipInput(upsUnits(), snap.now);
     },
+    laamp() {
+      return SW.ampAdmin.chipInput(ampList(), snap.now);
+    },
     pihost() {
       return piHostInfo() ? Object.assign(SW.sourceInput.smaart(devOf("pi_host"), entsOf("pi_host")), { source: "pihost" }) : null;
     },
@@ -3483,6 +3608,7 @@
         foldCard(shellyReceiverCard(), "shellyreceiver", false),
         rmeUnits().length ? chip(foldCard(rmeCard(), "rme", false), "rme") : null,
         upsUnits().length ? chip(foldCard(upsCard(), "ups", false), "ups") : null,
+        ampList().length ? chip(foldCard(ampCard(), "laamp", false), "laamp") : null,
         ((admin.shelly || {}).meters || []).length ? foldCard(powerSiteCard(), "powersite", false) : null,
         (((admin.shelly || {}).meters || []).length || ((admin.config || {}).power_points || []).length) ? foldCard(powerTreeCard(), "powertree", false) : null,
         foldCard(barometerCard(), "barometer", false),
@@ -3571,6 +3697,8 @@
           if (rmeUnits().length === document.querySelectorAll("[data-rme-unit]").length) rmeUnits().forEach(rmeRefreshUnit);   // text only: nothing typed is lost
           admin.ups = live.ups;
           if (upsUnits().length === document.querySelectorAll("[data-ups-unit]").length) upsUnits().forEach(upsRefreshUnit);   // text only: nothing typed is lost
+          admin.la_amps = live.la_amps;
+          if (ampList().length === document.querySelectorAll("[data-amp-unit]").length) ampList().forEach(ampRefreshUnit);   // text only: nothing typed is lost
           admin.witmotion = live.witmotion;
           document.querySelectorAll("[data-wm-status]").forEach((el) => el.replaceChildren(...wmStatusNodes(Number(el.dataset.wmStatus))));   // text only: nothing typed is lost
           if (ot) ot.replaceChildren(...ontimeStatusLines(admin).map((l) => h("p", {}, l)));
