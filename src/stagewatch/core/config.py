@@ -600,6 +600,49 @@ class UpsDeviceConfig(_Model):
         return v
 
 
+LA_AMP_MAX_UNITS = 64
+
+
+class LaAmpConfig(_Model):
+    """An L-Acoustics amplifier (Drive System HTTP API) the admin added. Read-only: Stagewatch only reads
+    (HTTP GET) and never sends a setting or command. ``host`` is an IP address on a private network (checked
+    again at every request). The login is NOT here: it is kept in its own locked file, never in this config,
+    and only "set / not set" is ever shown. Additive with defaults: no schema bump."""
+    id: str = Field(max_length=40)
+    host: str = Field(max_length=64)
+    port: int = Field(80, ge=1, le=65535)
+    name: str = Field("", max_length=40)
+    area: str = Field("", max_length=40)
+    poll_s: int = Field(5, ge=2, le=300)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _slug(cls, v):
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("id needed")
+        return slugify(v)[:40]
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        try:
+            return str(ipaddress.ip_address((v or "").strip()))
+        except ValueError:
+            raise ValueError("address must be an IP address") from None
+
+    @field_validator("port", "poll_s", mode="before")
+    @classmethod
+    def _num(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("must be a number")
+        return v
+
+    @field_validator("name", "area", mode="before")
+    @classmethod
+    def _text(cls, v):
+        return _plain_text(v, 64)
+
+
 # Sensor accuracy ("Accuracy ±"), stored in canonical units (degC, %RH, Pa) per kind. The upper
 # bounds are what the admin API accepts (a datasheet figure above this is a typing slip). A value
 # outside them in a saved file is ignored when averaging.
@@ -1625,6 +1668,8 @@ class Config(_Model):
     rme_devices: list[RmeDeviceConfig] = Field(default_factory=list)
     # UPS network cards (read-only SNMP polling). Additive, no schema bump; salvage keeps each valid entry.
     ups_devices: list[UpsDeviceConfig] = Field(default_factory=list)
+    # L-Acoustics amplifiers (read-only HTTP polling). Additive, no schema bump; salvage keeps each valid entry.
+    la_amp_devices: list[LaAmpConfig] = Field(default_factory=list)
     power_site: PowerSiteConfig = Field(default_factory=PowerSiteConfig)
     # Power distribution tree: points with no meter (generator, grid supply, intake units). Meters and circuits
     # carry their own role, number and upstream. Additive: no schema bump; salvage keeps each valid point.
@@ -1788,6 +1833,36 @@ class Config(_Model):
             kept.append(d)
         if len(kept) < len(v):
             log.warning("UPS units: %d duplicate or surplus entr%s left out", len(v) - len(kept), "y" if len(v) - len(kept) == 1 else "ies")
+        return kept
+
+    @field_validator("la_amp_devices", mode="before")
+    @classmethod
+    def _lenient_la_amps(cls, v):
+        """On load: an entry that cannot be read is left out, and a list that is not a list is empty."""
+        if not isinstance(v, list):
+            return []
+        kept, dropped = [], 0
+        for item in v:
+            try:
+                kept.append(item if isinstance(item, LaAmpConfig) else LaAmpConfig.model_validate(item))
+            except Exception:  # noqa: BLE001 - any unreadable entry is simply left out
+                dropped += 1
+        if dropped:
+            log.warning("Amplifiers: %d unreadable entr%s left out", dropped, "y" if dropped == 1 else "ies")
+        return kept
+
+    @field_validator("la_amp_devices")
+    @classmethod
+    def _la_amps_unique_and_capped(cls, v: list) -> list:
+        seen_id, seen_host, kept = set(), set(), []
+        for d in v:
+            if d.id in seen_id or (d.host, d.port) in seen_host or len(kept) >= LA_AMP_MAX_UNITS:
+                continue
+            seen_id.add(d.id)
+            seen_host.add((d.host, d.port))
+            kept.append(d)
+        if len(kept) < len(v):
+            log.warning("Amplifiers: %d duplicate or surplus entr%s left out", len(v) - len(kept), "y" if len(v) - len(kept) == 1 else "ies")
         return kept
 
     @field_validator("power_points")

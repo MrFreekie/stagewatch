@@ -956,6 +956,10 @@ class Hub:
         integ = self.integrations.get("snmpups")
         return integ.snapshot() if integ is not None else None   # None while no UPS is set up
 
+    def _la_amp_snapshot(self) -> dict | None:
+        integ = self.integrations.get("laamp")
+        return integ.snapshot() if integ is not None else None   # None while no amplifier is set up
+
     def snapshot(self) -> dict:
         now = time.time()
         stale_after = self.config.site.stale_after_s
@@ -973,6 +977,7 @@ class Hub:
             "globcon_meters": self._globcon_snapshot(),  # likewise
             "rme_units": self._rme_snapshot(),  # likewise: None while no RME unit is set up
             "ups_units": self._ups_snapshot(),  # likewise: None while no UPS is set up
+            "la_amps": self._la_amp_snapshot(),  # likewise: None while no amplifier is set up
             "internet": self.netcheck.snapshot(),  # three words and an age bucket; no host, no address
             "advice": self.advice.snapshot(),  # drift paths and air-loss positions (names, distances, numbers)
             "devices": [d.to_dict(now) for d in self.devices.values()],

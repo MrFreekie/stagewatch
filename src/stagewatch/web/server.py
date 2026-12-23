@@ -63,6 +63,8 @@ from ..integrations.shelly.push import PushError
 from ..integrations.shelly.http import ShellyError
 from ..integrations.rme import InUse as RmeInUse, probe_message as rme_probe_message
 from ..integrations.rme.client import TEXT as RME_TEXT, RmeError
+from ..integrations.laamp import InUse as AmpInUse
+from ..integrations.laamp.client import AmpError
 from ..integrations.snmpups import InUse as UpsInUse
 from ..integrations.snmpups.client import UpsError
 from ..integrations.witmotion import scan as wm_scan
@@ -633,6 +635,35 @@ class RmePatchBody(BaseModel):
         if _has_hidden_chars(v):
             raise ValueError("Use plain text")
         return v
+
+
+class LaAmpBody(BaseModel):
+    """POST/PUT /api/admin/la-amps: an L-Acoustics amplifier. Read-only: Stagewatch only reads. The login is
+    write-only and is saved in its own locked file, never in the config: empty leaves the saved one alone."""
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    host: str | None = Field(None, min_length=1, max_length=64)
+    port: StrictInt | None = Field(None, ge=1, le=65535)
+    name: str | None = Field(None, max_length=40)
+    area: str | None = Field(None, max_length=40)
+    poll_s: StrictInt | None = Field(None, ge=2, le=300)
+    user: str | None = Field(None, max_length=128)
+    password: str | None = Field(None, max_length=128)
+    clear_login: StrictBool = False
+    id: str | None = Field(None, max_length=40)      # test only: borrow this saved amplifier's login for empty fields
+
+    @field_validator("name", "area")
+    @classmethod
+    def _plain(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if _has_hidden_chars(v):
+            raise ValueError("Use plain text")
+        return v
+
+    def data(self) -> dict:
+        return self.model_dump(exclude={"clear_login", "id"}, exclude_none=True)
 
 
 class UpsBody(BaseModel):
@@ -1464,6 +1495,8 @@ class LiveFeed:
             self._send_all({"type": "rme_units", **payload})
         elif topic == "ups_units" and isinstance(payload, dict):
             self._send_all({"type": "ups_units", **payload})
+        elif topic == "la_amps" and isinstance(payload, dict):
+            self._send_all({"type": "la_amps", **payload})
         elif topic == "schedule" and isinstance(payload, dict):
             # Small on purpose: clients fetch GET /api/schedule?stage= for the list itself.
             self._send_all({"type": "schedule", "show_id": payload.get("show_id"),
@@ -1812,6 +1845,16 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         integ = hub.integrations.get("snmpups")
         return integ.admin_status() if integ is not None else {"units": [], "max_units": 0, "emulate": hub.emulate}
 
+    def la_amp_integ():
+        integ = hub.integrations.get("laamp")
+        if integ is None:
+            raise HTTPException(404, "Amplifier integration not loaded")
+        return integ
+
+    def la_amp_admin() -> dict:
+        integ = hub.integrations.get("laamp")
+        return integ.admin_status() if integ is not None else {"amps": [], "max_units": 0, "emulate": hub.emulate}
+
     def globcon_admin() -> dict:
         integ = hub.integrations.get("globcon")
         state = integ.admin_status() if integ is not None else {"running": False, "status": "off"}
@@ -1869,6 +1912,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             "rme": rme_admin(),
             # UPS network cards: the units (addresses are admin-only; community strings and keys only "set").
             "ups": ups_admin(),
+            "la_amps": la_amp_admin(),
             "power_tree": ptree.admin_view(hub.config),
             # Sound level card: the values that can be chosen, and what is running (no addresses).
             "spl": spl_admin(),
@@ -2554,6 +2598,74 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             await ups_integ().remove(unit_id)
         except LookupError:
             raise HTTPException(404, "No such UPS") from None
+        return {"ok": True}
+
+    # L-Acoustics amplifiers. Read-only: Stagewatch only sends HTTP GET and never a setting or a command.
+    # Addresses must be private-network IP addresses. The login never comes back (only "set").
+    amp_last: dict[str, float] = {"test": -1e9, "save": -1e9}
+    amp_inflight: list[int] = [0]
+    app.state.amp_clock = time.monotonic        # a test replaces this; nothing else does
+
+    def amp_rate_limit(bucket: str = "save") -> None:
+        """Test and Save each at most one every 2 seconds; at most two amplifier reads open for the admin at once."""
+        now = app.state.amp_clock()
+        if now - amp_last[bucket] < 2.0 or amp_inflight[0] >= 2:
+            raise HTTPException(429, "Wait a moment and try again. Nothing has been changed.")
+        amp_last[bucket] = now
+
+    @app.get("/api/admin/la-amps", dependencies=[Depends(require_admin)])
+    async def la_amp_list():
+        return la_amp_admin()
+
+    @app.post("/api/admin/la-amps/test", dependencies=admin_deps)
+    async def la_amp_test(body: LaAmpBody):
+        """Read an amplifier once without saving it: model, name, firmware and channels. Fixed-text failures;
+        the address and login typed are never repeated and no serial number is returned."""
+        amp_rate_limit("test")
+        port = body.port or 80
+        # Test makes the server contact an address: keep it to port 80 and the ports of saved amplifiers.
+        if port != 80 and all(c.port != port for c in hub.config.la_amp_devices):
+            return {"ok": False, "message": "Use port 80, the usual port."}
+        amp_inflight[0] += 1
+        try:
+            info = await la_amp_integ().test(body.data(), body.id or "")
+        except AmpError as exc:
+            return {"ok": False, "message": str(exc)}
+        finally:
+            amp_inflight[0] -= 1
+        return {"ok": True, **info}
+
+    @app.post("/api/admin/la-amps", dependencies=admin_deps)
+    async def la_amp_add(body: LaAmpBody):
+        amp_rate_limit("save")
+        if not body.host:
+            raise HTTPException(422, "Enter the address of the amplifier.")
+        try:
+            cfg = await la_amp_integ().add(body.data())
+        except AmpError as exc:
+            raise HTTPException(422, f"{exc}. Nothing has been changed.") from None
+        except AmpInUse as exc:
+            raise HTTPException(409, f"{exc}. Nothing has been changed.") from None
+        return {"id": cfg.id}
+
+    @app.put("/api/admin/la-amps/{amp_id}", dependencies=admin_deps)
+    async def la_amp_update(amp_id: str, body: LaAmpBody):
+        try:
+            await la_amp_integ().update(amp_id, body.data(), body.clear_login)
+        except LookupError:
+            raise HTTPException(404, "No such amplifier") from None
+        except AmpError as exc:
+            raise HTTPException(422, f"{exc}. Nothing has been changed.") from None
+        except AmpInUse as exc:
+            raise HTTPException(409, f"{exc}. Nothing has been changed.") from None
+        return {"ok": True}
+
+    @app.delete("/api/admin/la-amps/{amp_id}", dependencies=admin_deps)
+    async def la_amp_delete(amp_id: str):
+        try:
+            await la_amp_integ().remove(amp_id)
+        except LookupError:
+            raise HTTPException(404, "No such amplifier") from None
         return {"ok": True}
 
     # Shelly power meters. Read-only toward the meters: Stagewatch asks for readings (two GET requests,
