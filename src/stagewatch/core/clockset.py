@@ -205,18 +205,22 @@ class ClockSetter:
             return {"ok": True, "emulated": True, "changed_by_s": target - int(round(before)), "rtc": "no",
                     "message": "Emulate: the clock was not changed."}
         argv = ["sudo", "-n", self.helper, str(target)]
+        self.hub.expect_clock_step()   # so the hub's own once-a-second check does not apply this step too
         try:
             r = self.runner(argv, timeout=RUN_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
             self._can_set = None
+            self.hub.expect_clock_step(False)
             raise ClockError("failed") from None
         if r.returncode != 0:
             self._can_set = None
+            self.hub.expect_clock_step(False)
             log.warning("The clock helper refused or failed (exit %s)", r.returncode)
             raise ClockError("failed")
         ack = parse_helper_line(r.stdout)
         if ack is None:
             log.warning("The clock helper gave an answer that was not understood")
+            self.hub.expect_clock_step(False)
             raise ClockError("bad_reply")
         after = self.wall()
         step = after - before          # how far the clock moved (the helper's work takes a moment: close enough)

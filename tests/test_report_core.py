@@ -611,3 +611,26 @@ def test_html_tables_are_capped_with_a_pointer_to_the_csv(dbfile):
     assert html.count("more, in the CSV") >= 2                      # markers and system events
     csv_blob = csv_zip.csv_files(d)["markers.csv"].decode("utf-8")
     assert "bulk marker 249" in csv_blob
+
+
+def test_slow_reporting_sensor_is_not_scored_as_outages():
+    """A node that sleeps five minutes between readings used to show a gap after every reading
+    (120 s hold): about 40 % coverage and 144 false gaps over 12 h."""
+    from stagewatch.core.report.query import summarise
+    rows = [(i * 300.0, 20.0) for i in range(145)]
+    st = summarise(rows, 0, 144 * 300.0)
+    assert st.gaps == [] and st.coverage == 1.0
+
+
+def test_a_real_outage_of_a_slow_sensor_is_still_a_gap():
+    from stagewatch.core.report.query import summarise
+    rows = [(i * 300.0, 20.0) for i in range(30)] + [(i * 300.0, 20.0) for i in range(50, 80)]
+    st = summarise(rows, 0, 79 * 300.0)
+    assert st.gaps == [(9450.0, 15000.0)]
+
+
+def test_a_one_minute_sensor_still_gaps_after_two_minutes():
+    from stagewatch.core.report.query import summarise
+    rows = [(i * 60.0, 20.0) for i in range(20)] + [(1500.0, 20.0)]
+    st = summarise(rows, 0, 1500.0)
+    assert st.gaps == [(1290.0, 1500.0)]   # a 60 s sensor is held 2.5 spacings (150 s)

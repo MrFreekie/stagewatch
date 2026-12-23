@@ -34,6 +34,7 @@ TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 BACKUP_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$")
 GIT_TIMEOUT = 30
 HISTORY_LIMIT = 50
+HISTORY_ID_MARGIN = 1000   # ids skipped after an unreadable history.json (see _set_aside_unreadable_history)
 
 MARKER_NAME = "stagewatch-managed.json"
 STATE_DIRNAME = "stagewatch"
@@ -255,6 +256,11 @@ def history_path(sd: Path) -> Path:
     return Path(sd) / "history.json"
 
 
+def applying_path(sd: Path) -> Path:
+    """Journal of an update or rollback the launcher has begun to apply (see launcher._apply)."""
+    return Path(sd) / "applying.json"
+
+
 def handshake_path(sd: Path) -> Path:
     return Path(sd) / "handshake.json"
 
@@ -328,6 +334,42 @@ def clear_pending(sd: Path, *, keep_rejected: bool = False) -> None:
         pass
 
 
+# ---- applying journal (launcher: written before the first change, removed once the outcome is in history) ----
+
+def write_applying(sd: Path, pending: dict, displaced: str | None = None, apply_id: str = "") -> None:
+    atomic_write_json(applying_path(sd), {"pending": validate_pending(pending), "displaced": displaced,
+                                          "apply_id": apply_id})
+
+
+def read_applying(sd: Path) -> tuple[dict, str | None, str] | None:
+    """The interrupted apply, or None if there is none or the file is unusable (it is then set aside)."""
+    p = applying_path(sd)
+    if not p.exists():
+        return None
+    try:
+        raw = read_json(p)
+        displaced = raw.get("displaced")
+        if displaced is not None and not isinstance(displaced, str):
+            raise ValueError("displaced")
+        apply_id = raw.get("apply_id", "")
+        if not isinstance(apply_id, str):
+            raise ValueError("apply_id")
+        return validate_pending(raw.get("pending")), displaced, apply_id
+    except (OSError, ValueError, AttributeError, UpdaterError):
+        try:
+            os.replace(p, p.with_name("applying.rejected.json"))
+        except OSError:
+            pass
+        return None
+
+
+def clear_applying(sd: Path) -> None:
+    try:
+        applying_path(sd).unlink()
+    except FileNotFoundError:
+        pass
+
+
 # ---- history ----
 
 def load_history(sd: Path) -> list[dict]:
@@ -341,10 +383,46 @@ def load_history(sd: Path) -> list[dict]:
     return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
 
 
+_HISTORY_ID_SCAN = re.compile(r'"id"\s*:\s*(\d+)')
+
+
+def _set_aside_unreadable_history(sd: Path) -> int:
+    """If history.json exists but cannot be read, keep it as history.corrupt-<stamp>.json and return
+    the highest entry id found in its text (-1 if none).  The next entry must not reuse an id: the
+    rollback screen and the "new since I last looked" check both go by id, and the old file is the
+    only record of what was installed and from which backup."""
+    p = history_path(sd)
+    if not p.exists():
+        return -1
+    try:
+        data = read_json(p)
+        if isinstance(data, list):
+            return -1
+    except (OSError, ValueError):
+        pass
+    try:
+        text = p.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        text = ""
+    aside = p.with_name(f"history.corrupt-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json")
+    n = 1
+    while aside.exists():
+        aside = p.with_name(f"history.corrupt-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{n}.json")
+        n += 1
+    try:
+        os.replace(p, aside)
+    except OSError:
+        pass
+    found = max((int(m) for m in _HISTORY_ID_SCAN.findall(text)), default=-1)
+    # A tear can fall inside the last id number (an id of 12 read as 1), so leave a wide margin.
+    return found + HISTORY_ID_MARGIN if found >= 0 else -1
+
+
 def append_history(sd: Path, entry: dict) -> dict:
+    floor = _set_aside_unreadable_history(sd)
     hist = load_history(sd)
     entry = dict(entry)
-    entry["id"] = max((e.get("id", -1) for e in hist if isinstance(e.get("id"), int)), default=-1) + 1
+    entry["id"] = max([floor, *(e.get("id", -1) for e in hist if isinstance(e.get("id"), int))]) + 1
     entry.setdefault("ts", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     hist.append(entry)
     atomic_write_json(history_path(sd), hist[-HISTORY_LIMIT:])

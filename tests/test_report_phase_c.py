@@ -206,7 +206,7 @@ def test_leakage_needs_thirty_minutes_and_a_gap_is_not_a_trend(tmp_path):
     r = d.sections["power"]["leakage"][0]
     assert r["trend"] is None
     assert "not enough readings to show a trend" in render_html(d)
-    assert r["coverage"] == pytest.approx(21 * 60 / 3600)        # 19 minutes of one-minute holds + the last 120 s hold
+    assert r["coverage"] == pytest.approx(21.5 * 60 / 3600)      # 19 minutes of one-minute holds + the last reading held 2.5 spacings (150 s)
 
 
 def test_leakage_with_no_readings_in_range_is_left_out(tmp_path):

@@ -2114,6 +2114,10 @@ class ConfigStore:
         except Exception:
             return None
 
+    def _bak_has_pin(self) -> bool:
+        bak = self._load_bak()
+        return bak is not None and valid_pin_hash(bak.admin.pin_hash)
+
     def load(self) -> Config:
         self._cleanup_temps()
         if self.path.exists():
@@ -2131,6 +2135,17 @@ class ConfigStore:
                 if not isinstance(raw, dict) or not raw:
                     unparseable = True
                     raise ValueError("config root must be a non-empty mapping")
+                # A mapping with none of our sections is some other program's file (or a stray
+                # paste), not a config; loading it would silently reset the admin PIN.
+                if not any(k in Config.model_fields for k in raw):
+                    unparseable = True
+                    raise ValueError("config has no recognised sections")
+                # Every save writes the admin section; a file cut short at a line boundary loses it
+                # (and everything after it).  If the previous good config had a PIN, this is not
+                # a config someone meant to write.
+                if "admin" not in raw and self._bak_has_pin():
+                    unparseable = True
+                    raise ValueError("config lost its admin section")
                 self.config = Config.model_validate(migrate(raw))
             except Exception as exc:
                 reason = _describe_error(exc)  # locations/types only, never input values
@@ -2182,7 +2197,7 @@ class ConfigStore:
         try:
             data = self.path.read_bytes()
             parsed = yaml.safe_load(data.decode("utf-8"))
-            if isinstance(parsed, dict) and parsed:
+            if isinstance(parsed, dict) and any(k in Config.model_fields for k in parsed):
                 atomic_write_bytes(self.bak_path, data)
         except Exception:
             pass  # best effort: never block a save because the backup failed

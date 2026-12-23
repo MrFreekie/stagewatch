@@ -121,5 +121,17 @@ eq(yr(10, 30, [10, 30]), [10, 30], "data touching the default edges: unchanged")
 { const [lo, hi] = yr(10, 20, undefined); ok(near(lo, 9.2) && near(hi, 20.8), "no default: fit the data with 8 % room as before"); }
 eq(yr(5, 6, [30, 10]), yr(5, 6, null), "a backwards default is ignored");
 
+// Chart line gaps. Stored points are at most a minute apart, so a 4 minute drop-out must break the line
+// (it used to be bridged by the fixed 5 minute rule); a three-day span has points about 520 s apart,
+// which the fixed rule cut into dots; a sleeping node's own spacing is respected.
+eq(SW.chart.gapSeconds(3600, 500), 90, "1 h: 90 s");
+eq(SW.chart.gapSeconds(14400, 500) < 240, true, "4 h: a 4 minute drop-out is a gap");
+eq(Math.round(SW.chart.gapSeconds(3 * 86400, 500)), 1555, "three days: three buckets");
+eq(SW.chart.gapSeconds(0, 0), 90, "no span");
+const steady = Array.from({ length: 20 }, (_, i) => [i * 60, 20]);
+eq(SW.chart.gapSeconds(3600, 500, steady), 150, "a 60 s sensor breaks after 150 s");
+const sleeper = Array.from({ length: 20 }, (_, i) => [i * 300, 20]);
+eq(SW.chart.gapSeconds(3600, 500, sleeper), 750, "a 5 minute sleeper is not cut after every reading");
+
 console.log(`${count - fails}/${count} passed`);
 process.exit(fails ? 1 : 0);

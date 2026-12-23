@@ -203,6 +203,8 @@ SAFETY_COPY_KEEP = 2  # outside the updater's backup retention, so bounded here
 NOTE_MAX = 1000  # characters in a marker note
 UPDATER_BACKUP_MAX_AGE_S = 3600.0
 HEARTBEAT_S = 30.0
+YOUNG_SHOW_STEP_S = 86400.0   # a clock step this big forward ...
+YOUNG_SHOW_AGE_S = 3600.0     # ... moves the start of a show this young with it
 # Thinning of the stored readings (rows only; the schema is unchanged and old dense data reads as before).
 # A reading that has not changed is written again only after this long: a "still alive" row, so charts,
 # the reports and the stale check see the source was there. It stays well inside the report's HOLD_S
@@ -326,16 +328,84 @@ def clean_note(note: object) -> str:
     return note
 
 
+# SQLite result codes (the low byte of an extended code) that mean the file itself is damaged.
+_SQLITE_CORRUPT, _SQLITE_NOTADB = 11, 26
+
+
+class _Damaged(sqlite3.DatabaseError):
+    """The start-up quick check found damage in a database that opened."""
+
+
+def _is_damage(exc: sqlite3.DatabaseError) -> bool:
+    if isinstance(exc, _Damaged):
+        return True
+    if isinstance(exc, (sqlite3.OperationalError, sqlite3.IntegrityError, sqlite3.ProgrammingError,
+                        sqlite3.InterfaceError, sqlite3.NotSupportedError)):
+        return False        # busy, locked, full, read-only, a failed migration step ... not damage
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code is not None:
+        return (code & 0xFF) in (_SQLITE_CORRUPT, _SQLITE_NOTADB)
+    text = str(exc).lower()
+    return "malformed" in text or "not a database" in text
+
+
+def open_recorder(path: Path) -> Recorder:
+    """Open the history database; if the file itself is damaged, set it aside and start a new one.
+
+    A database that SQLite reports as "not a database" or "malformed" used to stop Stagewatch
+    starting at all.  The damaged file (and its -wal/-shm) is renamed ``<name>.corrupt-<stamp>``,
+    never deleted, so it can still be sent for recovery, and a fresh database is created.  Only
+    genuine damage is treated this way: busy, locked, read-only or out-of-space conditions, a failed
+    migration step and a database from a newer build are raised as before and the file is left alone."""
+    path = Path(path)
+    try:
+        rec = Recorder(path)
+        # A bit-rotted file can open without complaint.  Pages are only likely to be damaged after a
+        # power cut or a kill, so the (slower on a big file) quick check is made when the last run
+        # did not stop cleanly.
+        if rec.last_run_unclean():
+            problem = rec.quick_check()
+            if problem:
+                rec.close()
+                raise _Damaged(problem)
+        return rec
+    except sqlite3.DatabaseError as exc:
+        if not _is_damage(exc):
+            raise
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        aside = path.with_name(f"{path.name}.corrupt-{stamp}")
+        n = 1
+        while aside.exists():
+            aside = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+            n += 1
+        for suffix in ("", "-wal", "-shm"):
+            src = path.with_name(path.name + suffix)
+            if src.exists():
+                os.replace(src, aside.with_name(aside.name + suffix))
+        log.error("The history database %s is damaged (%s). It was kept as %s and a new, empty one "
+                  "was started. Earlier history is not shown until that file is recovered.",
+                  path.name, type(exc).__name__, aside.name)
+        rec = Recorder(path)
+        rec.quarantined_as = aside.name
+        return rec
+
+
 class Recorder:
+    quarantined_as: str | None = None   # set by open_recorder when a damaged database was set aside
+
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._db = sqlite3.connect(str(path), check_same_thread=False)
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA synchronous=NORMAL")
-        self._db.executescript(_SCHEMA)
-        self._remove_torn_safety_copies()
-        self._migrate()
+        try:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")
+            self._db.executescript(_SCHEMA)
+            self._remove_torn_safety_copies()
+            self._migrate()
+        except BaseException:
+            self._db.close()  # never leave the file held open (a rename aside would fail on Windows)
+            raise
         self._pending: list[tuple[int, float, str, float | None]] = []
         self._last_written: dict[tuple[int, str], tuple[float, float | None]] = {}   # (show, entity) -> (ts, value)
         self._dropped = 0
@@ -347,6 +417,17 @@ class Recorder:
                 "SELECT entity_id, device_id, kind, unit, name, device_name, area, doc FROM entity_meta")}
         self._closed = False
         self._load_current_show()
+
+    def last_run_unclean(self) -> bool:
+        row = self._db.execute("SELECT stopped FROM hub_runs ORDER BY id DESC LIMIT 1").fetchone()
+        return row is not None and row[0] is None
+
+    def quick_check(self) -> str:
+        """"" if SQLite's quick check passes, else a short description (no data values)."""
+        rows = self._db.execute("PRAGMA quick_check(3)").fetchall()
+        if len(rows) == 1 and rows[0][0] == "ok":
+            return ""
+        return f"quick_check reported {len(rows)} problem(s)"
 
     # -------------------------------------------------------------- migration
     def _migrate(self) -> None:
@@ -1261,12 +1342,31 @@ class Recorder:
         except (TypeError, ValueError):
             return None
 
+    def _rebase_young_show(self, now: float, step_s: float) -> None:
+        """A computer with no battery clock starts on a date long ago and is set right by network time a
+        little later.  A show started just before such a big step forward would keep the wrong start for
+        good (its day report is then refused as far too long), so its start moves with the clock.  Only a
+        show less than an hour old before a step of a day or more; readings are not touched."""
+        if step_s < YOUNG_SHOW_STEP_S:
+            return
+        before = now - step_s
+        if self.show_started is None or not (before - YOUNG_SHOW_AGE_S <= self.show_started <= before + 1.0):
+            return
+        try:
+            self._db.execute("UPDATE shows SET started = ? WHERE id = ?", (self.show_started + step_s, self.show_id))
+            self._db.commit()
+            self.show_started += step_s
+            log.warning("The current show started before the clock was set; its start was moved to the new time")
+        except sqlite3.Error as e:
+            log.error("Could not move the show start with the clock (%s)", type(e).__name__)
+
     def clock_stepped(self, step_s: float) -> None:
         """The computer's clock was deliberately stepped: restart the heartbeat timer on the new time and, for a
         step back, pull this run's start and last-seen times back with it, so a later restart is not reported
         as "the clock moved backwards" or as a long gap. Old readings are not touched."""
         now = time.time()
         self._last_heartbeat = now
+        self._rebase_young_show(now, step_s)
         if self.run_id is None:
             return
         try:

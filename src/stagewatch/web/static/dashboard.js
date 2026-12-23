@@ -600,6 +600,7 @@
         label: i === 0 ? "Site average" : (dev ? dev.name : id),
         color: i === 0 ? css("--s1") : css(COLORS[(i - 1) % COLORS.length]),
         width: i === 0 ? 3 : 1.3,
+        gap: SW.chart.gapSeconds(spanSeconds(state.span), 500, state.history[id]),
         points: state.history[id] || [],
       };
     }).concat(eqIds.map((id, j) => {
@@ -611,6 +612,7 @@
         width: 1.6,
         dash: [7, 4],
         dashed: true,
+        gap: SW.chart.gapSeconds(spanSeconds(state.span), 500, state.history[id]),
         points: state.history[id] || [],
       };
     }));

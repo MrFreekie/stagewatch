@@ -22,7 +22,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from .updater_common import (UpdaterError, atomic_write_json, backup_manifest_path, dir_size,
-                             read_json)
+                             is_valid_backup_id, read_json)
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,7 @@ DB_NAME = "stagewatch.sqlite3"
 FILES = ("config.yaml", "secret.key")
 DIRS = ("contacts", "branding", "documents")
 RETENTION = 10
+ORPHAN_MIN_AGE_S = 6 * 3600.0   # a backup folder with no manifest this old is a failed attempt
 BACKUPS_DIRNAME = "backups"
 
 
@@ -185,7 +186,8 @@ def verify_backup(data_dir: Path, state_dir: Path, backup_id: str) -> dict:
     return m
 
 
-def prune_backups(data_dir: Path, state_dir: Path, keep: int = RETENTION) -> list[str]:
+def prune_backups(data_dir: Path, state_dir: Path, keep: int = RETENTION,
+                  orphan_age_s: float = ORPHAN_MIN_AGE_S) -> list[str]:
     keep = max(1, min(int(keep), RETENTION))
     ms = list_backups(state_dir)
     removed = []
@@ -196,7 +198,34 @@ def prune_backups(data_dir: Path, state_dir: Path, keep: int = RETENTION) -> lis
         except FileNotFoundError:
             pass
         removed.append(m["id"])
+    removed += _prune_orphans(data_dir, {m["id"] for m in ms} - set(removed), orphan_age_s)
     return removed
+
+
+def _prune_orphans(data_dir: Path, known: set[str], min_age_s: float) -> list[str]:
+    """Remove backup folders that have no readable manifest, e.g. a copy cut short by a power cut.
+
+    Only the manifest lists a backup, so such a folder was never counted against the retention and
+    its database copy (often the biggest file in the data folder) stayed for ever.  ``displaced-*``
+    folders are never touched, nor anything newer than ``min_age_s`` (a backup still being made)."""
+    root = backups_root(data_dir)
+    out: list[str] = []
+    if not root.is_dir():
+        return out
+    now = time.time()
+    for d in sorted(root.iterdir()):
+        if not d.is_dir() or d.name in known or d.name.startswith("displaced-") \
+                or not is_valid_backup_id(d.name):
+            continue
+        try:
+            if now - d.stat().st_mtime < min_age_s:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        log.info("Removed an unfinished backup folder (%s)", d.name)
+        out.append(d.name)
+    return out
 
 
 def _move(src: Path, displaced: Path, rel: str) -> None:
@@ -206,12 +235,13 @@ def _move(src: Path, displaced: Path, rel: str) -> None:
         shutil.move(str(src), str(target))
 
 
-def restore_backup(data_dir: Path, state_dir: Path, backup_id: str) -> Path:
+def restore_backup(data_dir: Path, state_dir: Path, backup_id: str, on_displaced=None) -> Path:
     """Restore a verified backup (server must be stopped).  Returns the displaced-<ts> dir.
 
     Order: verify hashes first (nothing is touched if that fails), then move the current
     DB *and its -wal/-shm*, replaced files and replaced dirs into displaced-<ts>/, then copy
-    the backup in.  Things absent from the backup are left alone.
+    the backup in.  Things absent from the backup are left alone.  ``on_displaced(path)`` is
+    called once the folder exists and before anything is moved, so a caller can journal it.
     """
     data_dir = Path(data_dir)
     m = verify_backup(data_dir, state_dir, backup_id)
@@ -222,6 +252,8 @@ def restore_backup(data_dir: Path, state_dir: Path, backup_id: str) -> Path:
         n += 1
         displaced = backups_root(data_dir) / f"displaced-{utc_stamp()}-{n}"
     displaced.mkdir(parents=True)
+    if on_displaced is not None:
+        on_displaced(displaced)
 
     top = {PurePosixPath(rel).parts[0] for rel in m["files"]}
     if DB_NAME in top:

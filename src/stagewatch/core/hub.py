@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import shutil
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -26,7 +27,7 @@ from .derived import OUTLIER_LIMITS, AvgInput, AvgResult, Ema, average
 from .sunwatch import SunWatch, is_daytime
 from .model import ENV_KINDS, UNITS, Device, Entity, Kind, Marker, Status
 from .plugin import Integration
-from .recorder import REASON_POWER_OR_RESTART, Recorder
+from .recorder import REASON_POWER_OR_RESTART, open_recorder
 from .spl_limits import SplLimit, SplLimitService, SplLimitSet
 from .spl_limits import dump_set as dump_spl_set
 from .spl_limits import set_errors as spl_set_errors
@@ -49,6 +50,9 @@ SITE_ENTITIES = {
     "site.dew_point": ("Dew point", Kind.DEW_POINT, 1),
 }
 DEVICE_OFFLINE_LEVEL = 1
+LOW_DISK_BYTES = 500 * 1024 * 1024   # below this much free space the history is about to stop being saved
+DISK_CHECK_S = 300.0
+CLOCK_STEP_MIN_S = 5.0   # wall clock versus monotonic timer: more than this apart in one second is a step
 EXIT_APPLY = 75  # updater_common.EXIT_APPLY: the launcher applies a pending update/rollback
 
 
@@ -82,11 +86,15 @@ class Hub:
                  boot_time_fn: Callable[[], float | None] = system_boot_time) -> None:
         self.data_dir = data_dir
         self.emulate = emulate
+        self._disk_free = lambda path: shutil.disk_usage(path).free   # a test replaces this
+        self._disk_checked = 0.0
+        self._clock_ref: tuple[float, float] | None = None
+        self._clock_step_expected_until = 0.0
         self.addons: list = []          # installed add-ons (core/addons.py), set by load_all at start-up
         self.bus = EventBus()
         self.store = ConfigStore(data_dir / "config.yaml")
         self.config = self.store.load()
-        self.recorder = Recorder(data_dir / "stagewatch.sqlite3")
+        self.recorder = open_recorder(data_dir / "stagewatch.sqlite3")
         unclean = self.recorder.begin_run(__version__, time_doc(self.config.site))
         self.alarms = AlarmEngine()
         self.schedule = ScheduleService(self)
@@ -124,6 +132,16 @@ class Hub:
         self.request_shutdown = None
         self.bus.subscribe("device", lambda _topic, device: self._device_meta(device))
         self._register_site_device()
+        self.check_disk(force=True)
+        if self.recorder.quarantined_as:
+            # Say so where the crew will see it: the log, the timeline, the show report and a notice.
+            text = ("The history database was damaged, so it was set aside as "
+                    f"{self.recorder.quarantined_as} and a new one was started. Earlier history is not shown")
+            self.add_marker(text, "hub")   # the alarm below is what writes the log entry
+            change = self.alarms.set_condition("hub:database_set_aside", True, DEVICE_OFFLINE_LEVEL, text,
+                                               time.time(), silent=True)
+            if change:
+                self._alarm_changed([change])
         if unclean is not None:
             try:
                 boot = boot_time_fn()
@@ -679,6 +697,60 @@ class Hub:
                 self.recorder.record_state(entity_id, value, now)
             self.bus.publish("state", entity)
 
+    def check_disk(self, now: float | None = None, force: bool = False) -> None:
+        """Every few minutes: a quiet notice while the disk holding the history is nearly full.  The
+        history is never pruned by Stagewatch, so this is the warning to make room (or to ask for a
+        retention setting) before saving stops."""
+        now = time.time() if now is None else now
+        if not force and now - self._disk_checked < DISK_CHECK_S:
+            return
+        self._disk_checked = now
+        try:
+            free = self._disk_free(self.data_dir)
+        except OSError:
+            return
+        low = free < LOW_DISK_BYTES
+        # The text never changes while the disk is low (a figure in it would be a new alarm-log row every
+        # five minutes); the figure goes in the log line.
+        text = ("The disk that holds the history is nearly full. Stagewatch cannot save readings when it "
+                "is full: free some space.")
+        if low and "hub:low_disk" not in self.alarms.active:
+            log.error("Only %d MB is free on the disk that holds the history", free // (1024 * 1024))
+        change = self.alarms.set_condition("hub:low_disk", low, DEVICE_OFFLINE_LEVEL, text, now, silent=True)
+        if change:
+            self._alarm_changed([change])
+
+    def expect_clock_step(self, expected: bool = True) -> None:
+        """Called (from any thread) just before the Admin clock button changes the operating system's clock,
+        and with False if that failed.  Until ``clock_stepped`` reports the step, the once-a-second check
+        leaves it alone: otherwise it could apply the same step before the button's own call does, and
+        every reading time would be moved twice."""
+        self._clock_step_expected_until = time.monotonic() + 60.0 if expected else 0.0
+
+    def check_clock(self, wall: float | None = None, mono: float | None = None) -> float:
+        """Notice a step of the computer's clock that nobody made through the Admin button (network time
+        arriving on a Pi with no battery clock, a manual change, a VM resume).  The wall clock and the
+        monotonic timer normally advance together; a difference is a step.  Returns the step in seconds
+        (0 if none).  A late tick moves both timers, so it is not mistaken for one."""
+        wall = time.time() if wall is None else wall
+        mono = time.monotonic() if mono is None else mono
+        last = self._clock_ref
+        self._clock_ref = (wall, mono)
+        if last is None:
+            return 0.0
+        if time.monotonic() < self._clock_step_expected_until:
+            return 0.0      # the Admin clock button is changing the clock: clock_stepped() will deal with it
+        step = (wall - last[0]) - (mono - last[1])
+        if abs(step) < CLOCK_STEP_MIN_S:
+            return 0.0
+        sign = "+" if step >= 0 else "-"
+        text = f"The computer's clock changed by {sign}{duration_text(abs(step))} (set automatically or by hand)"
+        log.warning("%s", text)
+        self.clock_stepped(step)
+        self.recorder.log_alarm("hub", "clock_step", 0, text)
+        self.add_marker(text, "hub")
+        return step
+
     def _tick_step(self, name: str, fn, *args) -> None:
         """Run one step of the tick. A failing step is logged (once a minute per step) and never stops the
         steps after it: one bad reading must not stop the alarms, the schedule or the limits."""
@@ -692,6 +764,8 @@ class Hub:
 
     def tick(self) -> None:
         now = time.time()
+        self._tick_step("clock", self.check_clock)
+        self._tick_step("disk", self.check_disk, now)
         self._tick_step("sleepers", self._check_sleepers, now)
         self._tick_step("site", self.compute_site, now)
         self._tick_step("alarms", self._evaluate_alarms, now)
@@ -798,6 +872,8 @@ class Hub:
         and the charts show a gap or an overlap. The event-loop watchdog and the launcher use the monotonic
         timer, which a clock step does not move.
         """
+        self._clock_ref = (time.time(), time.monotonic())   # this step is dealt with: do not detect it again
+        self._clock_step_expected_until = 0.0
         for entity in self.entities.values():
             if entity.updated is not None:
                 entity.updated += step_s
