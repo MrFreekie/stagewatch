@@ -30,6 +30,7 @@ class ActiveAlarm:
     changed: float = 0.0   # when the alarm was raised or its condition last changed (the notice timers)
     acked_at: float = 0.0  # when it was acknowledged (0 = not)
     status: str = ""       # the device status behind it (missing, fault ...); only a change of it restarts the timers
+    side: str = ""         # a threshold alarm: "above" or "below", the limit it is beyond now
 
     def __post_init__(self) -> None:
         if not self.changed:
@@ -70,7 +71,24 @@ class AlarmEngine:
                 or (t.below is not None and v < t.below))
 
     @staticmethod
-    def _cleared(t: Threshold, v: float) -> bool:
+    def _side(t: Threshold, v: float) -> str:
+        """Which limit the value is beyond ("" = neither)."""
+        if t.above is not None and v > t.above:
+            return "above"
+        if t.below is not None and v < t.below:
+            return "below"
+        return ""
+
+    @staticmethod
+    def _cleared(t: Threshold, v: float, side: str = "") -> bool:
+        """Back inside the limits by the hysteresis, measured from the limit that was crossed. With both limits
+        set, only the side that tripped needs the margin: a narrow band must still be able to clear."""
+        if AlarmEngine._side(t, v):
+            return False
+        if side == "above" and t.above is not None:
+            return v <= t.above - t.hysteresis
+        if side == "below" and t.below is not None:
+            return v >= t.below + t.hysteresis
         ok_above = t.above is None or v <= t.above - t.hysteresis
         ok_below = t.below is None or v >= t.below + t.hysteresis
         return ok_above and ok_below
@@ -94,17 +112,18 @@ class AlarmEngine:
                     started = self._pending_since.setdefault(alarm_id, now)
                     if now - started >= t.hold_s:
                         self._pending_since.pop(alarm_id, None)
-                        alarm = ActiveAlarm(alarm_id, t.level, _describe(t, value), now)
+                        alarm = ActiveAlarm(alarm_id, t.level, _describe(t, value), now, side=self._side(t, value))
                         self.active[alarm_id] = alarm
                         changes.append(AlarmChange(alarm, "raise"))
                 else:
                     self._pending_since.pop(alarm_id, None)
             else:
-                if self._cleared(t, value):
+                if self._cleared(t, value, active.side):
                     del self.active[alarm_id]
                     changes.append(AlarmChange(active, "clear"))
                 else:
                     active.message = _describe(t, value)
+                    active.side = self._side(t, value) or active.side
         # Thresholds deleted or disabled in config: drop their alarms.
         for alarm_id in [a for a in self.active if a.startswith("threshold:") and a not in live_ids]:
             changes.append(AlarmChange(self.active.pop(alarm_id), "clear"))
