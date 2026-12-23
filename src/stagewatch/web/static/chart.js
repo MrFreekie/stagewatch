@@ -293,6 +293,13 @@ class TimeChart {
 // Pure helpers for the chart's marker flags, kept apart so they can be tested without a canvas.
 SW.chart = SW.chart || {};
 
+// Seconds of silence that break a chart line. History is averaged into about `points` buckets, so a
+// long span has points further apart than the usual 5 minutes; a few buckets of silence is a real
+// gap, and never less than 5 minutes (ordinary spacing must not break the line).
+SW.chart.gapSeconds = function (spanS, points) {
+  return Math.max(300, 3 * (Number(spanS) || 0) / Math.max(Number(points) || 1, 1));
+};
+
 // One row of flags. xs are the marker lines in px from the plot's left edge, widths the full flag
 // width for each, plotWidth the plot's width. A flag starts at its line, or ends at it when it
 // would pass the right edge; it never leaves the plot (widths are capped to plotWidth). Flags that

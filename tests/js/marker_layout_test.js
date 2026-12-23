@@ -121,5 +121,12 @@ eq(yr(10, 30, [10, 30]), [10, 30], "data touching the default edges: unchanged")
 { const [lo, hi] = yr(10, 20, undefined); ok(near(lo, 9.2) && near(hi, 20.8), "no default: fit the data with 8 % room as before"); }
 eq(yr(5, 6, [30, 10]), yr(5, 6, null), "a backwards default is ignored");
 
+// Chart line gaps: a three-day span with 500 points has buckets about 520 s apart. The fixed 5-minute
+// break used to split every line there; ordinary spacing must still not break.
+eq(SW.chart.gapSeconds(3600, 500), 300, "1 h keeps the 5 minute floor");
+eq(SW.chart.gapSeconds(43200, 500), 300, "12 h keeps the 5 minute floor");
+eq(Math.round(SW.chart.gapSeconds(3 * 86400, 500)), 1555, "three days breaks after three buckets, not 5 minutes");
+eq(SW.chart.gapSeconds(0, 0), 300, "no span");
+
 console.log(`${count - fails}/${count} passed`);
 process.exit(fails ? 1 : 0);
