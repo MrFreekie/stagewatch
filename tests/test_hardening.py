@@ -397,3 +397,22 @@ def test_foreign_mapping_without_bak_is_kept_aside_and_keeps_onboarding_closed(t
     store.load()
     assert (tmp_path / "config.invalid.yaml").read_text(encoding="utf-8") == "foo: bar\n"
     assert store.recovery_required
+
+
+def test_config_cut_short_at_a_line_boundary_is_restored_from_bak(tmp_path):
+    """A save writes every section, admin included.  A file truncated after the first sections still
+    parses, but had lost the PIN and every later setting."""
+    pin = hash_pin("1234")
+    store = ConfigStore(tmp_path / "config.yaml")
+    store.config.admin.pin_hash = pin
+    store.config.site.name = "Arena"
+    store.save()
+    store.save()
+    text = store.path.read_text(encoding="utf-8")
+    cut = text[:text.index("admin:")]
+    assert cut.strip() and "admin" not in cut
+    store.path.write_text(cut, encoding="utf-8")
+    again = ConfigStore(tmp_path / "config.yaml")
+    cfg = again.load()
+    assert cfg.admin.pin_hash == pin and cfg.site.name == "Arena"
+    assert (tmp_path / "config.invalid.yaml").read_text(encoding="utf-8") == cut

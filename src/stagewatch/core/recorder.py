@@ -203,6 +203,8 @@ SAFETY_COPY_KEEP = 2  # outside the updater's backup retention, so bounded here
 NOTE_MAX = 1000  # characters in a marker note
 UPDATER_BACKUP_MAX_AGE_S = 3600.0
 HEARTBEAT_S = 30.0
+YOUNG_SHOW_STEP_S = 86400.0   # a clock step this big forward ...
+YOUNG_SHOW_AGE_S = 3600.0     # ... moves the start of a show this young with it
 # Thinning of the stored readings (rows only; the schema is unchanged and old dense data reads as before).
 # A reading that has not changed is written again only after this long: a "still alive" row, so charts,
 # the reports and the stale check see the source was there. It stays well inside the report's HOLD_S
@@ -336,7 +338,16 @@ def open_recorder(path: Path) -> Recorder:
     build are not damage and are raised as before."""
     path = Path(path)
     try:
-        return Recorder(path)
+        rec = Recorder(path)
+        # A bit-rotted file can open without complaint.  Pages are only likely to be damaged after a
+        # power cut or a kill, so the (slower on a big file) quick check is made when the last run
+        # did not stop cleanly.
+        if rec.last_run_unclean():
+            problem = rec.quick_check()
+            if problem:
+                rec.close()
+                raise sqlite3.DatabaseError(problem)
+        return rec
     except sqlite3.OperationalError:
         raise
     except sqlite3.DatabaseError as exc:
@@ -385,6 +396,17 @@ class Recorder:
                 "SELECT entity_id, device_id, kind, unit, name, device_name, area, doc FROM entity_meta")}
         self._closed = False
         self._load_current_show()
+
+    def last_run_unclean(self) -> bool:
+        row = self._db.execute("SELECT stopped FROM hub_runs ORDER BY id DESC LIMIT 1").fetchone()
+        return row is not None and row[0] is None
+
+    def quick_check(self) -> str:
+        """"" if SQLite's quick check passes, else a short description (no data values)."""
+        rows = self._db.execute("PRAGMA quick_check(3)").fetchall()
+        if len(rows) == 1 and rows[0][0] == "ok":
+            return ""
+        return f"quick_check reported {len(rows)} problem(s)"
 
     # -------------------------------------------------------------- migration
     def _migrate(self) -> None:
@@ -1299,12 +1321,31 @@ class Recorder:
         except (TypeError, ValueError):
             return None
 
+    def _rebase_young_show(self, now: float, step_s: float) -> None:
+        """A computer with no battery clock starts on a date long ago and is set right by network time a
+        little later.  A show started just before such a big step forward would keep the wrong start for
+        good (its day report is then refused as far too long), so its start moves with the clock.  Only a
+        show less than an hour old before a step of a day or more; readings are not touched."""
+        if step_s < YOUNG_SHOW_STEP_S:
+            return
+        before = now - step_s
+        if self.show_started is None or not (before - YOUNG_SHOW_AGE_S <= self.show_started <= before + 1.0):
+            return
+        try:
+            self._db.execute("UPDATE shows SET started = ? WHERE id = ?", (self.show_started + step_s, self.show_id))
+            self._db.commit()
+            self.show_started += step_s
+            log.warning("The current show started before the clock was set; its start was moved to the new time")
+        except sqlite3.Error as e:
+            log.error("Could not move the show start with the clock (%s)", type(e).__name__)
+
     def clock_stepped(self, step_s: float) -> None:
         """The computer's clock was deliberately stepped: restart the heartbeat timer on the new time and, for a
         step back, pull this run's start and last-seen times back with it, so a later restart is not reported
         as "the clock moved backwards" or as a long gap. Old readings are not touched."""
         now = time.time()
         self._last_heartbeat = now
+        self._rebase_young_show(now, step_s)
         if self.run_id is None:
             return
         try:

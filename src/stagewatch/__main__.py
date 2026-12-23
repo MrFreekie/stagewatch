@@ -8,6 +8,7 @@ import logging
 import logging.handlers
 import os
 import socket
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -89,7 +90,13 @@ def setup_logging(data_dir: Path, verbose: bool) -> None:
 async def run(args: argparse.Namespace) -> int:
     data_dir: Path = args.data_dir
     zc = None if args.no_mdns else AsyncZeroconf()
-    hub = Hub(data_dir, emulate=args.emulate)
+    try:
+        hub = Hub(data_dir, emulate=args.emulate)
+    except sqlite3.OperationalError as exc:
+        # Usually a full or read-only disk.  One plain line instead of a traceback on every restart.
+        log.critical("Could not open the history database in %s (%s). Check that the disk has free space "
+                     "and that this account can write to the folder.", data_dir, exc)
+        return 1
     hub.add_integration(EsphomeIntegration(hub, emulate=args.emulate, zeroconf=zc))
     hub.add_integration(OscOutIntegration(hub))
     hub.add_integration(OntimeIntegration(hub, emulate=args.emulate))  # runs only while a dashboard has the Wall Clock card

@@ -65,3 +65,36 @@ def test_hub_starts_with_a_damaged_database(tmp_path):
         assert hub.recorder.quarantined_as
     finally:
         hub.recorder.close()
+
+
+def test_bit_rot_after_an_unclean_stop_is_found_at_start(tmp_path):
+    """A damaged page can leave the file opening without complaint; after a power cut the quick check runs."""
+    path = tmp_path / "h.db"
+    rec = Recorder(path)
+    for i in range(3000):
+        rec.record_state(f"n.t{i % 50}", float(i), T0 + i)
+    rec.begin_run("test")
+    rec.flush()
+    rec._db.commit()
+    rec._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    rec._closed = True
+    rec._db.close()                                    # no clean stop recorded
+    data = bytearray(path.read_bytes())
+    page = 4096
+    for off in range(page * 3, len(data) - 64, page):  # trample the inside of table pages
+        data[off + 100:off + 140] = b"\xff" * 40
+    path.write_bytes(bytes(data))
+    opened = open_recorder(path)
+    assert opened.quarantined_as
+    opened.close()
+
+
+def test_hub_says_the_history_was_set_aside(tmp_path):
+    (tmp_path / "stagewatch.sqlite3").write_bytes(b"junk" * 1000)
+    hub = Hub(tmp_path, emulate=True)
+    try:
+        assert "hub:database_set_aside" in hub.alarms.active
+        assert any("set aside" in m.label for m in hub.recorder.markers())
+        assert any(r["alarm_id"] == "hub" and r["event"] == "database_set_aside" for r in hub.recorder.alarm_log())
+    finally:
+        hub.recorder.close()
