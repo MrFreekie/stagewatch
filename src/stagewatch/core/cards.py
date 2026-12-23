@@ -104,9 +104,18 @@ def strict_cards_error(cards) -> str | None:
     return None
 
 
+# Cards an installed add-on draws (see core/addons.py). Added at start-up; never part of a default dashboard.
+ADDON_CARDS: list[str] = []
+
+
+def register_addon_card(card_id: str) -> None:
+    if card_id not in KNOWN_CARDS and card_id not in ADDON_CARDS:
+        ADDON_CARDS.append(card_id)
+
+
 def unknown_cards(cards: list[str]) -> list[str]:
     """Ids this build can't render (for the API, which refuses them; loading keeps them)."""
-    return [c for c in cards if card_base(c) not in KNOWN_CARDS]
+    return [c for c in cards if card_base(c) not in KNOWN_CARDS and card_base(c) not in ADDON_CARDS]
 
 
 # Per-dashboard card size ("full" is the default and is never needed in the map). A card can be
