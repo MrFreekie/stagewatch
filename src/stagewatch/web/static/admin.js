@@ -1169,6 +1169,20 @@
       h("p", { class: "muted" }, `To add a UPS, use the Add integration tile on the Integrations tab (up to ${(admin.ups || {}).max_units || ua.MAX} units).`));
   }
 
+  // Cards of installed add-ons (SW.addons, addons.js): one fold-away card each, drawn by the add-on's own script
+  // with the page's helpers. An add-on that fails to draw is skipped, never the page.
+  function addonCards() {
+    return SW.addons.admin.map((def) => {
+      try {
+        const body = def.render({ api, h, field, val, run, toast, refresh, emulate: !!admin.emulate });
+        return body ? foldCard(SW.card(String(def.title || def.name), body), `addon_${def.name}`, false) : null;
+      } catch (e) {
+        console.error(e);
+        return null;
+      }
+    });
+  }
+
   // Power card calculations: the demand window and the generator size suggestion. Advisory only: the figures
   // are worked out from measured demand and change nothing on any meter or generator.
   function powerSiteCard() {
@@ -3483,6 +3497,7 @@
         foldCard(shellyReceiverCard(), "shellyreceiver", false),
         rmeUnits().length ? chip(foldCard(rmeCard(), "rme", false), "rme") : null,
         upsUnits().length ? chip(foldCard(upsCard(), "ups", false), "ups") : null,
+        ...addonCards(),
         ((admin.shelly || {}).meters || []).length ? foldCard(powerSiteCard(), "powersite", false) : null,
         (((admin.shelly || {}).meters || []).length || ((admin.config || {}).power_points || []).length) ? foldCard(powerTreeCard(), "powertree", false) : null,
         foldCard(barometerCard(), "barometer", false),

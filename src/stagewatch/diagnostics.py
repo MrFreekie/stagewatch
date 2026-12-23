@@ -45,6 +45,18 @@ def redact_text(text: str, known: tuple[str, ...] = ()) -> str:
     return KV_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
 
 
+_ADDON_PRIVATE_KEYS = {"host", "address", "ip", "mac", "serial", "user", "username"}
+
+
+def _redact_addon_section(obj):
+    """An add-on's saved settings: any address, hardware address, serial number or user name is replaced, at any depth."""
+    if isinstance(obj, dict):
+        return {k: (REDACTED if str(k).lower() in _ADDON_PRIVATE_KEYS and v else _redact_addon_section(v)) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_redact_addon_section(v) for v in obj]
+    return obj
+
+
 def redact_config(obj, known: tuple[str, ...] = (), _key: str = ""):
     """Deep copy of a config dict with every secret replaced.  Empty values stay empty so the
     file still shows whether something was set."""
@@ -53,6 +65,8 @@ def redact_config(obj, known: tuple[str, ...] = (), _key: str = ""):
             obj = {k: (REDACTED if k in ("host", "mac") and v else v) for k, v in obj.items()}
         if _key == "ups_devices":      # a UPS card's address stays out of the bundle (its secrets are redacted by name)
             obj = {k: (REDACTED if k == "host" and v else v) for k, v in obj.items()}
+        if _key == "addons":           # an add-on's settings: addresses and the like stay out of the bundle (secrets by name below)
+            obj = _redact_addon_section(obj)
         if _key == "rme_devices":      # a unit's address and serial number stay out of the bundle too
             obj = {k: (REDACTED if k in ("host", "serial") and v else v) for k, v in obj.items()}
         return {k: redact_config(v, known, str(k)) for k, v in obj.items()}

@@ -2070,10 +2070,30 @@
   // Without a dashboard (an admin on an unknown slug) show the 0.2.0 set.
   const FALLBACK_CARDS = ["env_tiles", "chart", "markers", "sensors"];
 
+  // A card drawn by an installed add-on (SW.addons, addons.js): a section made when the dashboard lists it. The
+  // add-on's server side sends its data in the snapshot and in "addon" messages; the card only draws it.
+  const addonCtx = (def) => ({ data: (state.addons || {})[def.name] || null, layout: (state.dash && state.dash.layout) || "tablet" });
+  function ensureAddonCard(def) {
+    const el = h("section", { class: "card", "data-card": def.id, id: `addon-card-${def.id}`, hidden: true },
+      h("h2", {}, h("span", {}, String(def.title || def.id)), h("span", { class: "grow" })));
+    $("main").appendChild(el);
+    CARDS[def.id] = { el, wide: def.wide !== false, render: () => { try { def.render(el, addonCtx(def)); } catch (e) { console.error(e); } },
+      empty: () => { try { return def.empty ? !!def.empty(addonCtx(def)) : false; } catch (e) { return true; } } };
+    if (sizeHold) sizeHold.observe(el);
+    return CARDS[def.id];
+  }
+  function renderAddonCards(name) {
+    for (const id of assignedCards()) {
+      const def = SW.addons.cards[id];
+      if (def && (!name || def.name === name) && CARDS[id]) { CARDS[id].render(); CARDS[id].el.hidden = CARDS[id].empty(); }
+    }
+  }
+
   // A further copy of a multi-instance card ("globcon_meters#2"): a section like the first one, made when the
   // dashboard lists it. Its DOM id is the card id with # as - (globcon-card-2).
   function ensureInstance(id) {
     if (Object.prototype.hasOwnProperty.call(CARDS, id)) return CARDS[id];
+    if (Object.prototype.hasOwnProperty.call(SW.addons.cards, id)) return ensureAddonCard(SW.addons.cards[id]);
     const base = SW.cardBase(id);
     if (id === base || !SW.validCardId(id) || base !== "globcon_meters") return null;
     const el = h("section", { class: "card globcon-card", "data-card": id, id: `globcon-card-${id.split("#")[1]}`, hidden: true },
@@ -2215,6 +2235,7 @@
     state.globcon = msg.globcon_meters || null;       // likewise
     state.rme = msg.rme_units || null; rmeC.at = Date.now() / 1000;   // likewise: null while no RME unit is set up
     state.ups = msg.ups_units || null; upsC.at = Date.now() / 1000;   // likewise: null while no UPS is set up
+    state.addons = msg.addons || {};                  // what each installed add-on's cards show (empty with none)
     state.advice = msg.advice || null;                // FOH advice block (drift paths, air-loss positions)
     state.isAdmin = msg.is_admin;
     savedDash = msg.dashboard;
@@ -2368,6 +2389,7 @@
       case "ontime_timer": state.ontimeTimer = msg; if (has("ontime_timer")) renderOntimeTimer(); break;
       case "globcon_meters": state.globcon = msg; renderGlobconAll(); break;
       case "rme_units": state.rme = msg; rmeC.at = Date.now() / 1000; if (has("rme_units")) renderRme(); break;
+      case "addon": (state.addons = state.addons || {})[msg.name] = msg; renderAddonCards(msg.name); break;
       case "ups_units": state.ups = msg; upsC.at = Date.now() / 1000; if (has("ups_units")) renderUps(); break;
       case "advice":   // the same block as the snapshot's; the cards patch their cells in place
         state.advice = { drift_ref: msg.drift_ref, air_ref: msg.air_ref, resolution: msg.resolution, paths: msg.paths || [], positions: msg.positions || [] };

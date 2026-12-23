@@ -1380,6 +1380,8 @@ class ClientQueue(asyncio.Queue):
     """A WebSocket client's outgoing queue that also counts the JSON bytes waiting in it, so a
     stalled client can't make the server hold an unbounded amount of memory."""
 
+    overflowed = False   # set when a message was dropped for this client: it is closed so it can resync
+
     def _init(self, maxsize):
         super()._init(maxsize)
         self.bytes = 0
@@ -1411,6 +1413,7 @@ class LiveFeed:
         self.hub = hub
         self.clients: set[asyncio.Queue] = set()
         self._dirty: dict[str, Entity] = {}
+        self._stale_sent: dict[str, bool] = {}   # each entity's stale flag as last sent to the screens
         self._task: asyncio.Task | None = None
         hub.bus.subscribe("*", self._on_event)
 
@@ -1430,6 +1433,9 @@ class LiveFeed:
         for q in clients:
             # dead/slow client: drop its messages rather than grow forever (by count or bytes)
             if q.qsize() > CLIENT_QUEUE_MAX_MESSAGES or getattr(q, "bytes", 0) + size > CLIENT_QUEUE_MAX_BYTES:
+                # This screen has missed messages (an alarm, a reload). It must not carry on as if it had not:
+                # its connection is closed when it catches up, and the page reconnects to a fresh snapshot.
+                q.overflowed = True
                 continue
             if isinstance(q, ClientQueue):
                 q.put_sized(msg, size)
@@ -1448,6 +1454,8 @@ class LiveFeed:
         elif topic == "alarms":
             self._send_all({"type": "alarms", "alarms": payload,
                             "sounding": self.hub.alarms.sounding})
+        elif topic.startswith("addon:") and isinstance(payload, dict):
+            self._send_all({**payload, "type": "addon", "name": topic[6:]})
         elif topic == "internet" and isinstance(payload, dict):
             self._send_all({"type": "internet", "internet": payload})
         elif topic == "device" and isinstance(payload, Device):
@@ -1482,19 +1490,41 @@ class LiveFeed:
         elif topic in ("device_removed", "config", "show"):
             self._send_all({"type": "reload"})
 
+    def _mark_stale_changes(self, now: float) -> None:
+        """A reading goes stale by the passage of time, not by a new message: a silent sensor sends nothing, so
+        nothing would tell an open screen. Queue every entity whose stale flag has changed since it was last sent."""
+        seen = self._stale_sent
+        for e in list(self.hub.entities.values()):
+            stale = e.is_stale(now, self.hub.stale_after_for(e))
+            if seen.get(e.id) is not stale:
+                seen[e.id] = stale
+                self._dirty[e.id] = e
+        for gone in [i for i in seen if i not in self.hub.entities]:
+            del seen[gone]
+
     async def _flush_loop(self) -> None:
         while True:
             await asyncio.sleep(STATE_FLUSH_S)
-            if not self._dirty or not self.clients:
+            try:
+                if self.clients:
+                    self._mark_stale_changes(time.time())
+                if not self._dirty or not self.clients:
+                    self._dirty.clear()
+                    continue
+                now = time.time()
+                stale_after = self.hub.config.site.stale_after_s
+                entities = [self.hub.entity_dict(e, now, stale_after) for e in self._dirty.values()]
                 self._dirty.clear()
-                continue
-            now = time.time()
-            stale_after = self.hub.config.site.stale_after_s
-            entities = [self.hub.entity_dict(e, now, stale_after) for e in self._dirty.values()]
-            self._dirty.clear()
-            self._send_all({"type": "states", "now": now, "entities": entities,
-                            "site": {**self.hub.site_meta, "time": self.hub.site_time(now),
-                                     "schedule_warn": self.hub.schedule_warn()}})
+                for d in entities:
+                    self._stale_sent[d["id"]] = bool(d.get("stale"))
+                self._send_all({"type": "states", "now": now, "entities": entities,
+                                "site": {**self.hub.site_meta, "time": self.hub.site_time(now),
+                                         "schedule_warn": self.hub.schedule_warn()}})
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad batch must not stop the live feed for every screen
+                self._dirty.clear()
+                log.exception("Could not send a batch of readings; the feed carries on")
 
 
 # -------------------------------------------------------------------- app
@@ -1770,6 +1800,25 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
     # ------------------------------------------------------------ admin
     admin_deps = [Depends(require_admin), Depends(require_same_origin)]
 
+    # Add-ons (core/addons.py): optional code in the data folder. Their routes are admin-only, and the scripts and
+    # styles they ship are loaded by the dashboard and admin pages. With none installed these are empty.
+    for _addon in hub.addons:
+        if not _addon.error:
+            app.include_router(_addon.api.router, prefix=f"/api/addons/{_addon.name}", dependencies=admin_deps)
+
+    def addon_bundle(kind: str) -> Response:
+        parts = [f"/* add-on {a.name} */\n{a.assets.get(kind, '')}\n" for a in hub.addons if not a.error and a.assets.get(kind)]
+        media = "text/javascript" if kind == "js" else "text/css"
+        return Response("".join(parts), media_type=media, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/addons/bundle.js", include_in_schema=False)
+    async def addon_bundle_js():
+        return addon_bundle("js")
+
+    @app.get("/addons/bundle.css", include_in_schema=False)
+    async def addon_bundle_css():
+        return addon_bundle("css")
+
     def spl_admin() -> dict:
         integ = hub.integrations.get("smaart")
         state = integ.admin_status() if integ is not None else {"running": False, "status": "off"}
@@ -1867,6 +1916,8 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             "shelly": shelly_admin(),
             # RME interfaces card: the units (addresses are admin-only; there are no passwords, the units have no login).
             "rme": rme_admin(),
+            # Installed add-ons: name, title, version and whether each loaded (no settings, no paths).
+            "addons": [a.info() for a in hub.addons],
             # UPS network cards: the units (addresses are admin-only; community strings and keys only "set").
             "ups": ups_admin(),
             "power_tree": ptree.admin_view(hub.config),
@@ -1874,7 +1925,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             "spl": spl_admin(),
             # For the "Edit cards" panel: the cards this build knows, in picker order, and the
             # defaults a new dashboard gets for each layout.
-            "cards": {"known": list(cards_mod.KNOWN_CARDS), "half_capable": list(cards_mod.HALF_CAPABLE),
+            "cards": {"known": [*cards_mod.KNOWN_CARDS, *cards_mod.ADDON_CARDS], "half_capable": list(cards_mod.HALF_CAPABLE),
                       "site_tiles": list(cards_mod.SITE_TILES), "default_tiles": list(cards_mod.DEFAULT_TILES),
                       "defaults": {layout: cards_mod.default_cards(layout) for layout in cards_mod.LAYOUT_DEFAULTS}},
             "stages": known_stages(),
@@ -2140,6 +2191,11 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         ids = [t.id for t in body]
         if len(ids) != len(set(ids)):
             raise HTTPException(422, "Threshold ids must be unique")
+        for t in body:
+            if t.enabled and t.above is None and t.below is None:
+                raise HTTPException(422, "Give the limit an Above or a Below value, or switch it off. Nothing has been changed.")
+            if t.above is not None and t.below is not None and t.below >= t.above:
+                raise HTTPException(422, "The Below value must be lower than the Above value. Nothing has been changed.")
         old = {t.id: t for t in hub.config.thresholds}
         targets = {t.id for t in hub.config.actions.targets}
         for t in body:
@@ -3861,7 +3917,11 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
 
         async def sender():
             while True:
-                await websocket.send_json(await queue.get())
+                item = await queue.get()
+                if getattr(queue, "overflowed", False):
+                    await websocket.close(code=1013)   # "try again later": the page reconnects and resyncs
+                    return
+                await websocket.send_json(item)
 
         send_task = asyncio.create_task(sender())
         try:

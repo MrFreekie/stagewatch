@@ -17,6 +17,7 @@ from zeroconf import ServiceInfo
 from zeroconf.asyncio import AsyncZeroconf
 
 from . import __version__, updater_common
+from .core import addons
 from .core.hub import Hub
 from .core.wallclock import seed_emulate_demo
 from .integrations.esphome import EsphomeIntegration
@@ -107,6 +108,7 @@ async def run(args: argparse.Namespace) -> int:
     hub.add_integration(SnmpUpsIntegration(hub, emulate=args.emulate))  # polls the UPS cards the admin added (read-only SNMP; one simulated UPS in emulate)
     hub.add_integration(PiHostIntegration(hub, emulate=args.emulate))  # runs only on a Raspberry Pi (a simulated one in emulate)
     hub.add_integration(WitmotionIntegration(hub, emulate=args.emulate))  # runs only when switched on in config.yaml (a simulated sensor in emulate)
+    addons.load_all(hub, args.emulate)  # optional add-ons from <data folder>/addons (none installed by default)
     if args.emulate and seed_emulate_shelly(hub.config):   # a fresh emulate folder gets one simulated PM Mini and the Power card
         hub.save_config()
     if args.emulate and seed_emulate_push(hub.config):    # ...and simulated Shelly H&T sensors and a meter that send to the receiver
