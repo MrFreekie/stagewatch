@@ -97,7 +97,7 @@
       boxes.length = 0;
       ul.replaceChildren(...items.map((it, i) => {
         const base = SW.cardBase(it.id), inst = it.id !== base;
-        const info0 = CARD_INFO[base] || [base, ""];
+        const info0 = CARD_INFO[base] || (SW.addons && SW.addons.cardInfo(base)) || [base, ""];
         const info = inst ? [`${info0[0]} ${it.id.split("#")[1]}`, "Another card with its own controller, channels and display."] : info0;
         const box = h("input", { type: "checkbox", checked: it.on, hidden: inst, onchange: () => { it.on = box.checked; if (lookField) lookField.style.display = box.checked ? "" : "none"; limitBoxes(); onChange(); } });
         boxes.push({ el: box, it });
