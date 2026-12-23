@@ -1454,6 +1454,8 @@ class LiveFeed:
         elif topic == "alarms":
             self._send_all({"type": "alarms", "alarms": payload,
                             "sounding": self.hub.alarms.sounding})
+        elif topic.startswith("addon:") and isinstance(payload, dict):
+            self._send_all({**payload, "type": "addon", "name": topic[6:]})
         elif topic == "internet" and isinstance(payload, dict):
             self._send_all({"type": "internet", "internet": payload})
         elif topic == "device" and isinstance(payload, Device):
@@ -1798,6 +1800,25 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
     # ------------------------------------------------------------ admin
     admin_deps = [Depends(require_admin), Depends(require_same_origin)]
 
+    # Add-ons (core/addons.py): optional code in the data folder. Their routes are admin-only, and the scripts and
+    # styles they ship are loaded by the dashboard and admin pages. With none installed these are empty.
+    for _addon in hub.addons:
+        if not _addon.error:
+            app.include_router(_addon.api.router, prefix=f"/api/addons/{_addon.name}", dependencies=admin_deps)
+
+    def addon_bundle(kind: str) -> Response:
+        parts = [f"/* add-on {a.name} */\n{a.assets.get(kind, '')}\n" for a in hub.addons if not a.error and a.assets.get(kind)]
+        media = "text/javascript" if kind == "js" else "text/css"
+        return Response("".join(parts), media_type=media, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/addons/bundle.js", include_in_schema=False)
+    async def addon_bundle_js():
+        return addon_bundle("js")
+
+    @app.get("/addons/bundle.css", include_in_schema=False)
+    async def addon_bundle_css():
+        return addon_bundle("css")
+
     def spl_admin() -> dict:
         integ = hub.integrations.get("smaart")
         state = integ.admin_status() if integ is not None else {"running": False, "status": "off"}
@@ -1895,6 +1916,8 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             "shelly": shelly_admin(),
             # RME interfaces card: the units (addresses are admin-only; there are no passwords, the units have no login).
             "rme": rme_admin(),
+            # Installed add-ons: name, title, version and whether each loaded (no settings, no paths).
+            "addons": [a.info() for a in hub.addons],
             # UPS network cards: the units (addresses are admin-only; community strings and keys only "set").
             "ups": ups_admin(),
             "power_tree": ptree.admin_view(hub.config),
@@ -1902,7 +1925,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             "spl": spl_admin(),
             # For the "Edit cards" panel: the cards this build knows, in picker order, and the
             # defaults a new dashboard gets for each layout.
-            "cards": {"known": list(cards_mod.KNOWN_CARDS), "half_capable": list(cards_mod.HALF_CAPABLE),
+            "cards": {"known": [*cards_mod.KNOWN_CARDS, *cards_mod.ADDON_CARDS], "half_capable": list(cards_mod.HALF_CAPABLE),
                       "site_tiles": list(cards_mod.SITE_TILES), "default_tiles": list(cards_mod.DEFAULT_TILES),
                       "defaults": {layout: cards_mod.default_cards(layout) for layout in cards_mod.LAYOUT_DEFAULTS}},
             "stages": known_stages(),

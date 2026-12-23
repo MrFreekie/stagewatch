@@ -82,6 +82,7 @@ class Hub:
                  boot_time_fn: Callable[[], float | None] = system_boot_time) -> None:
         self.data_dir = data_dir
         self.emulate = emulate
+        self.addons: list = []          # installed add-ons (core/addons.py), set by load_all at start-up
         self.bus = EventBus()
         self.store = ConfigStore(data_dir / "config.yaml")
         self.config = self.store.load()
@@ -158,6 +159,14 @@ class Hub:
                 self.add_marker(text, "hub")
 
     # ------------------------------------------------------------ lifecycle
+    def _addon_snapshots(self) -> dict:
+        out = {}
+        for a in self.addons:
+            data = a.api.snapshot() if not a.error else None
+            if data is not None:
+                out[a.name] = data
+        return out
+
     def add_integration(self, integration: Integration) -> None:
         self.integrations[integration.manifest.domain] = integration
 
@@ -1001,6 +1010,7 @@ class Hub:
             "globcon_meters": self._globcon_snapshot(),  # likewise
             "rme_units": self._rme_snapshot(),  # likewise: None while no RME unit is set up
             "ups_units": self._ups_snapshot(),  # likewise: None while no UPS is set up
+            "addons": self._addon_snapshots(),  # what each installed add-on's cards show (empty with no add-ons)
             "internet": self.netcheck.snapshot(),  # three words and an age bucket; no host, no address
             "advice": self.advice.snapshot(),  # drift paths and air-loss positions (names, distances, numbers)
             "devices": [d.to_dict(now) for d in self.devices.values()],

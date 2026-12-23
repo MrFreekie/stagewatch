@@ -20,7 +20,7 @@ import unicodedata
 import zoneinfo
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
 
 import yaml
@@ -1625,6 +1625,8 @@ class Config(_Model):
     rme_devices: list[RmeDeviceConfig] = Field(default_factory=list)
     # UPS network cards (read-only SNMP polling). Additive, no schema bump; salvage keeps each valid entry.
     ups_devices: list[UpsDeviceConfig] = Field(default_factory=list)
+    # Settings of installed add-ons (core/addons.py): one section per add-on, kept as plain data. Additive.
+    addons: dict[str, Any] = Field(default_factory=dict)
     power_site: PowerSiteConfig = Field(default_factory=PowerSiteConfig)
     # Power distribution tree: points with no meter (generator, grid supply, intake units). Meters and circuits
     # carry their own role, number and upstream. Additive: no schema bump; salvage keeps each valid point.
@@ -1754,6 +1756,14 @@ class Config(_Model):
         if len(kept) < len(v):
             log.warning("RME units: %d duplicate or surplus entr%s left out", len(v) - len(kept), "y" if len(v) - len(kept) == 1 else "ies")
         return kept
+
+    @field_validator("addons", mode="before")
+    @classmethod
+    def _lenient_addons(cls, v):
+        """On load: only sections with a plain name and a mapping or list are kept."""
+        if not isinstance(v, dict):
+            return {}
+        return {str(k): s for k, s in v.items() if isinstance(k, str) and len(k) <= 32 and isinstance(s, (dict, list))}
 
     @field_validator("ups_devices", mode="before")
     @classmethod
