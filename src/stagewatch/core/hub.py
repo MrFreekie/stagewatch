@@ -26,7 +26,7 @@ from .derived import OUTLIER_LIMITS, AvgInput, AvgResult, Ema, average
 from .sunwatch import SunWatch, is_daytime
 from .model import ENV_KINDS, UNITS, Device, Entity, Kind, Marker, Status
 from .plugin import Integration
-from .recorder import REASON_POWER_OR_RESTART, Recorder, open_recorder
+from .recorder import REASON_POWER_OR_RESTART, open_recorder
 from .spl_limits import SplLimit, SplLimitService, SplLimitSet
 from .spl_limits import dump_set as dump_spl_set
 from .spl_limits import set_errors as spl_set_errors
