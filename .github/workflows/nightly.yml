@@ -80,8 +80,9 @@ jobs:
       - run: uv run pytest -m ui tests/ui -q
 
   audit:
-    # Advisory only: reports known vulnerabilities in the locked runtime dependencies.
-    # Does not gate promote; look at the log when it warns.
+    # Fails the run when the locked runtime dependencies have a known vulnerability, so the
+    # red run shows up in GitHub. Deliberately not in promote's `needs`: nightly still moves
+    # forward when tests pass, so an advisory with no fix yet cannot freeze it.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -90,11 +91,10 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: pip-audit the locked runtime dependencies (non-blocking for now)
+      - name: pip-audit the locked runtime dependencies
         run: |
           uv export --frozen --no-dev --no-emit-project --no-hashes -o audit-requirements.txt
-          uvx pip-audit --no-deps --disable-pip -r audit-requirements.txt \
-            || echo "::warning::pip-audit reported advisories (non-blocking)"
+          uvx pip-audit --no-deps --disable-pip -r audit-requirements.txt
 
   promote:
     needs: [resolve, test, test-linux]
