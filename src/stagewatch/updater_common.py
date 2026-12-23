@@ -341,10 +341,44 @@ def load_history(sd: Path) -> list[dict]:
     return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
 
 
+_HISTORY_ID_SCAN = re.compile(r'"id"\s*:\s*(\d+)')
+
+
+def _set_aside_unreadable_history(sd: Path) -> int:
+    """If history.json exists but cannot be read, keep it as history.corrupt-<stamp>.json and return
+    the highest entry id found in its text (-1 if none).  The next entry must not reuse an id: the
+    rollback screen and the "new since I last looked" check both go by id, and the old file is the
+    only record of what was installed and from which backup."""
+    p = history_path(sd)
+    if not p.exists():
+        return -1
+    try:
+        data = read_json(p)
+        if isinstance(data, list):
+            return -1
+    except (OSError, ValueError):
+        pass
+    try:
+        text = p.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        text = ""
+    aside = p.with_name(f"history.corrupt-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json")
+    n = 1
+    while aside.exists():
+        aside = p.with_name(f"history.corrupt-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{n}.json")
+        n += 1
+    try:
+        os.replace(p, aside)
+    except OSError:
+        pass
+    return max((int(m) for m in _HISTORY_ID_SCAN.findall(text)), default=-1)
+
+
 def append_history(sd: Path, entry: dict) -> dict:
+    floor = _set_aside_unreadable_history(sd)
     hist = load_history(sd)
     entry = dict(entry)
-    entry["id"] = max((e.get("id", -1) for e in hist if isinstance(e.get("id"), int)), default=-1) + 1
+    entry["id"] = max([floor, *(e.get("id", -1) for e in hist if isinstance(e.get("id"), int))]) + 1
     entry.setdefault("ts", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     hist.append(entry)
     atomic_write_json(history_path(sd), hist[-HISTORY_LIMIT:])

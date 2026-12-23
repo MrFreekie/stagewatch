@@ -402,3 +402,18 @@ def test_replace_with_retry_survives_brief_windows_lock(tmp_path, monkeypatch):
     import pytest as _pytest
     with _pytest.raises(PermissionError):
         uc.replace_with_retry(src, dst, retries=3, delay=0)
+
+
+def test_unreadable_update_history_is_kept_and_ids_are_not_reused(tmp_path):
+    """A torn history.json used to read as empty, so the next entry was id 0 again and the old
+    record was overwritten: rollback by id and the "new since" check then went wrong."""
+    sd = uc.ensure_state_dir(tmp_path)
+    for _ in range(3):
+        uc.append_history(sd, {"action": "update", "result": "ok"})
+    good = uc.history_path(sd).read_text(encoding="utf-8")
+    uc.history_path(sd).write_text(good[:-20], encoding="utf-8")   # torn write
+    entry = uc.append_history(sd, {"action": "update", "result": "ok"})
+    assert entry["id"] == 3
+    kept = list(sd.glob("history.corrupt-*.json"))
+    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == good[:-20]
+    assert [e["id"] for e in uc.load_history(sd)] == [3]
