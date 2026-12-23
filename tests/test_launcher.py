@@ -508,3 +508,32 @@ def test_real_server_stop_request_records_a_clean_stop(tmp_path):
 def test_real_server_launcher_signal_records_a_clean_stop(tmp_path):
     row = _real_server_stop_recorded(tmp_path, lambda l: l.stop_event.set())
     assert row is not None and row[0] is not None and row[1] == "stop"
+
+
+def test_power_cut_mid_apply_is_put_back_on_the_next_start(h):
+    """Before: HEAD stayed on the new commit with a half-synced environment and no history row."""
+    from updater_env import git
+    uc.fetch_updates(h.env.ctx)
+    c1, c2 = h.env.shas["c1"], h.env.shas["c2"]
+    pending = {"format": 1, "action": "update", "from_sha": c1, "to_sha": c2, "backup_id": None,
+               "schema_changed": False, "channel": "stable"}
+    uc.write_applying(h.sd, pending)                 # the launcher got this far ...
+    git(h.env.clone, "checkout", "-q", "--detach", c2)  # ... moved HEAD ... and the power went
+    assert h.head() == c2
+    h.start()
+    h.wait_handshake()
+    e = h.wait_history()[0]
+    assert (e["result"], e["reason"]) == ("rolled_back", "interrupted")
+    assert h.head() == c1
+    assert not uc.applying_path(h.sd).exists()
+    assert h.sync_calls == [c1]                      # the environment was synced back to the old commit
+
+
+def test_a_completed_apply_leaves_no_journal(h):
+    _fetch_and_start(h)
+    h.wait_handshake()
+    h.request_exit75()
+    h.wait_history()
+    h.wait_handshake()
+    assert not uc.applying_path(h.sd).exists()
+    assert h.head() == h.env.shas["c2"]

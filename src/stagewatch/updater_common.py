@@ -255,6 +255,11 @@ def history_path(sd: Path) -> Path:
     return Path(sd) / "history.json"
 
 
+def applying_path(sd: Path) -> Path:
+    """Journal of an update or rollback the launcher has begun to apply (see launcher._apply)."""
+    return Path(sd) / "applying.json"
+
+
 def handshake_path(sd: Path) -> Path:
     return Path(sd) / "handshake.json"
 
@@ -324,6 +329,38 @@ def clear_pending(sd: Path, *, keep_rejected: bool = False) -> None:
             os.replace(p, p.with_name("pending.rejected.json"))
         else:
             p.unlink()
+    except FileNotFoundError:
+        pass
+
+
+# ---- applying journal (launcher: written before the first change, removed once the outcome is in history) ----
+
+def write_applying(sd: Path, pending: dict, displaced: str | None = None) -> None:
+    atomic_write_json(applying_path(sd), {"pending": validate_pending(pending), "displaced": displaced})
+
+
+def read_applying(sd: Path) -> tuple[dict, str | None] | None:
+    """The interrupted apply, or None if there is none or the file is unusable (it is then set aside)."""
+    p = applying_path(sd)
+    if not p.exists():
+        return None
+    try:
+        raw = read_json(p)
+        displaced = raw.get("displaced")
+        if displaced is not None and not isinstance(displaced, str):
+            raise ValueError("displaced")
+        return validate_pending(raw.get("pending")), displaced
+    except (OSError, ValueError, AttributeError, UpdaterError):
+        try:
+            os.replace(p, p.with_name("applying.rejected.json"))
+        except OSError:
+            pass
+        return None
+
+
+def clear_applying(sd: Path) -> None:
+    try:
+        applying_path(sd).unlink()
     except FileNotFoundError:
         pass
 
