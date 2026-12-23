@@ -190,3 +190,25 @@ def test_wal_db_written_during_backup_is_consistent(dirs):
         assert con.execute("SELECT count(*) FROM t").fetchone()[0] >= 2000
         con.close()
         bk.verify_backup(data, sd, f"w{i}")
+
+
+def test_prune_removes_old_backup_folders_that_have_no_manifest(dirs):
+    """A backup cut short by a power cut left its folder (with a full database copy) for ever."""
+    import os
+    import time
+    data, sd = dirs
+    _populate(data)
+    bk.create_backup(data, sd, "good1")
+    root = data / "backups"
+    stale, fresh, displaced = root / "20200101T000000Z", root / "20990101T000000Z", root / "displaced-1"
+    for d in (stale, fresh, displaced):
+        d.mkdir()
+        (d / bk.DB_NAME).write_bytes(b"x" * 10)
+    old = time.time() - 7 * 3600
+    for d in (stale, displaced):
+        os.utime(d, (old, old))
+    bk.create_backup(data, sd, "good2")
+    assert not stale.exists()                       # unfinished and old: removed
+    assert fresh.exists()                           # might still be being written
+    assert displaced.exists()                       # never touched
+    assert (root / "good1").exists() and (root / "good2").exists()
