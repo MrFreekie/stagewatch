@@ -293,11 +293,21 @@ class TimeChart {
 // Pure helpers for the chart's marker flags, kept apart so they can be tested without a canvas.
 SW.chart = SW.chart || {};
 
-// Seconds of silence that break a chart line. History is averaged into about `points` buckets, so a
-// long span has points further apart than the usual 5 minutes; a few buckets of silence is a real
-// gap, and never less than 5 minutes (ordinary spacing must not break the line).
-SW.chart.gapSeconds = function (spanS, points) {
-  return Math.max(300, 3 * (Number(spanS) || 0) / Math.max(Number(points) || 1, 1));
+// Seconds of silence that break a chart line. Unchanged readings are stored once a minute, so 90 s
+// without a point is a real gap (a 4 minute drop-out must not be bridged). History is also averaged
+// into about `points` buckets, so on a long span the points are further apart than that: a gap is
+// at least three bucket widths. A sensor that reports less often than once a minute (a node that
+// sleeps) is given 2.5 of its usual spacings, so its line is not cut after every reading.
+// `pts` ([[t, v], ...], optional) is used to find that usual spacing.
+SW.chart.gapSeconds = function (spanS, points, pts) {
+  let gap = Math.max(90, 3 * (Number(spanS) || 0) / Math.max(Number(points) || 1, 1));
+  if (Array.isArray(pts) && pts.length > 3) {
+    const d = [];
+    for (let i = 1; i < pts.length; i++) { const x = pts[i][0] - pts[i - 1][0]; if (x > 0) d.push(x); }
+    d.sort((a, b) => a - b);
+    if (d.length) gap = Math.max(gap, 2.5 * d[(d.length - 1) >> 1]);
+  }
+  return gap;
 };
 
 // One row of flags. xs are the marker lines in px from the plot's left edge, widths the full flag

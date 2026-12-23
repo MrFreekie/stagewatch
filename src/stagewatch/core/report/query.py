@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import sqlite3
 import time
+from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,8 @@ from pathlib import Path
 from .. import sitetime
 
 HOLD_S = 120.0          # a reading counts for this long at most; after that it is a gap
+HOLD_USUAL_FACTOR = 2.5  # ...or this many of the sensor's usual spacings, if that is longer
+MAX_HOLD_S = 3600.0
 BUCKET_S = 60.0         # means are the mean of one-minute bucket means
 MAX_CUSTOM_S = 24 * 3600
 DEFAULT_DEADLINE_S = 30.0
@@ -272,8 +275,20 @@ def summarise(rows: Iterable[tuple[float, float | None]], start: float, end: flo
     seen_any = False
     prev: tuple[float, float | None] | None = None
 
+    recent: deque[float] = deque(maxlen=9)    # the last few spacings of this sensor
+    warmup: list[tuple[float, float | None, float]] = []   # segments held back until the spacing is known
+
+    def held() -> float:
+        """How long a reading counts: ``hold``, or 2.5 of the sensor's usual spacings if that is longer
+        (a node that sleeps five minutes between readings is not offline in between).  Three spacings
+        are needed to know the usual one; before that, ``hold``."""
+        if len(recent) < 3:
+            return hold
+        return min(max(hold, HOLD_USUAL_FACTOR * sorted(recent)[(len(recent) - 1) // 2]), MAX_HOLD_S)
+
     def finish(t: float, v: float | None, nxt: float) -> None:
         nonlocal gaps
+        hold = held()
         good = v is not None and v == v and abs(v) != math.inf
         if not good:
             gaps.append((t, nxt))
@@ -302,6 +317,14 @@ def summarise(rows: Iterable[tuple[float, float | None]], start: float, end: flo
         if len(gaps) > 20000:
             gaps = merge_spans(gaps)
 
+    def segment(t: float, v: float | None, nxt: float) -> None:
+        if len(recent) < 3:
+            warmup.append((t, v, nxt))
+            return
+        while warmup:
+            finish(*warmup.pop(0))
+        finish(t, v, nxt)
+
     for t, v in rows:
         if t < start or t > end:
             continue
@@ -312,16 +335,20 @@ def summarise(rows: Iterable[tuple[float, float | None]], start: float, end: flo
                 gaps.append((start, t))
         else:
             dt = t - prev[0]
+            if dt > 0:
+                recent.append(dt)
             key = round(dt, 3)
             dts[key] = dts.get(key, 0) + 1
             ndt += 1
-            finish(prev[0], prev[1], t)
+            segment(prev[0], prev[1], t)
         seen_any = True
         prev = (t, v)
     if not seen_any:
         st.gaps = [(start, end)]
         return st
-    finish(prev[0], prev[1], end)
+    segment(prev[0], prev[1], end)
+    while warmup:
+        finish(*warmup.pop(0))
     st.coverage = min(1.0, st.covered_s / span)
     means = []
     for i in range(nb):
