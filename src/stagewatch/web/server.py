@@ -44,7 +44,7 @@ from ..core.hub import Hub
 from ..core.model import Device, Entity, Kind, Marker, slugify
 from ..core.recorder import clean_note, valid_day
 from .. import diagnostics, netinfo
-from . import report_api
+from . import history_api, report_api
 from ..core import barometer as baro_mod
 from ..core import cards as cards_mod
 from ..core import sitetime
@@ -1134,6 +1134,8 @@ DOC_BODY_LIMIT = docs_mod.PDF_MAX_BYTES + 4096
 
 def _logo_limit(scope) -> int | None:
     path = scope.get("path", "")
+    if path == history_api.UPLOAD_PATH:   # streamed to disk and capped in history_api by free space, never buffered
+        return history_api.UPLOAD_BODY_LIMIT
     if LOGO_PATH.fullmatch(path):
         return LOGO_BODY_LIMIT
     return DOC_BODY_LIMIT if DOC_FILE_PATH.fullmatch(path) else None
@@ -3874,6 +3876,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         return diagnostics.assemble_zip(files, logs, known)
 
     report_api.register(app, hub, admin_deps)
+    history_api.register(app, hub, admin_deps)
 
     @app.get("/api/admin/diagnostics", dependencies=admin_deps)
     async def download_diagnostics():
