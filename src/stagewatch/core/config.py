@@ -1594,6 +1594,9 @@ class Config(_Model):
     def _allowed_hosts(cls, v):
         from ..web.hostcheck import clean_allowed
         return clean_allowed(v) if isinstance(v, list) else []
+    # Set to false (edit config.yaml, then restart) to load no add-ons from <data folder>/addons. ``--no-addons``
+    # on the command line does the same for one run. Add-ons run as Stagewatch itself, so this is the way to be sure none runs.
+    addons_enabled: bool = True
     esphome_devices: list[EsphomeDeviceConfig] = Field(default_factory=list)
     # Discovered ESPHome nodes the admin chose to hide (other people's gear on a shared network).
     # Keys come from esphome.discovery_key(): the MAC when the node advertises one, else its name.
