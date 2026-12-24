@@ -98,8 +98,6 @@ DEFAULT_BODY_OVERRIDES: dict[str, int] = {
     # Calibration import (plan §1.9): read by the browser's FileReader and sent as JSON without
     # the file's history (the page strips it), so 500 records fit well inside this.
     "/api/admin/calibrations/import": 1024 * 1024,
-    # History file upload: streamed to disk and capped in history_api (by free space), never buffered.
-    history_api.UPLOAD_PATH: 8 * 1024 ** 3 + 1024,
     # Power distribution file (a few dozen points and meters: well under 100 KB in practice).
     "/api/admin/power-tree/import": 512 * 1024,
     # Vendor log import: the file's text as JSON. A real LA Network Manager session is well under 1 MB.
@@ -1136,6 +1134,8 @@ DOC_BODY_LIMIT = docs_mod.PDF_MAX_BYTES + 4096
 
 def _logo_limit(scope) -> int | None:
     path = scope.get("path", "")
+    if path == history_api.UPLOAD_PATH:   # streamed to disk and capped in history_api by free space, never buffered
+        return history_api.UPLOAD_BODY_LIMIT
     if LOGO_PATH.fullmatch(path):
         return LOGO_BODY_LIMIT
     return DOC_BODY_LIMIT if DOC_FILE_PATH.fullmatch(path) else None

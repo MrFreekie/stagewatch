@@ -135,7 +135,7 @@ SW.historyCard = (function () {
         } catch (err) { toast(err.message, true); go.disabled = false; }
       });
       loadBox.append(
-        h("p", {}, `This file holds ${u.shows} show${u.shows === 1 ? "" : "s"} (${days}) and ${u.readings.toLocaleString("en-GB")} readings. ${u.new_shows} of them are new here.`),
+        h("p", {}, `This file holds ${u.shows} show${u.shows === 1 ? "" : "s"} (${days}) and ${String(u.readings).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} readings. ${u.new_shows} of them are new here.`),
         h("p", { class: "muted hint" }, "Days already here are left alone and nothing is overwritten or deleted. Loaded days are added as past days: they never become the day being recorded."),
         h("div", { class: "row" }, go, h("button", { type: "button", class: "touch", onclick: async () => { await discard(); } }, "Cancel")));
     };

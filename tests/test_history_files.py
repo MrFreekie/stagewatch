@@ -250,3 +250,8 @@ def test_admin_card_is_wired_and_uses_no_innerhtml():
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write", js)
     assert "history-card.js" in (root / "admin.html").read_text(encoding="utf-8")
     assert "SW.historyCard()" in (root / "admin.js").read_text(encoding="utf-8")
+
+
+def test_upload_is_not_held_to_the_small_default_body_limit(other):
+    r = other.post(UP, content=b"x" * (100 * 1024))
+    assert r.status_code == 422          # refused as "not a history file", not 413 "too large"

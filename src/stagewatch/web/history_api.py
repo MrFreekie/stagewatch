@@ -29,6 +29,7 @@ from ..core.report.query import open_readonly
 log = logging.getLogger("stagewatch.history")
 
 UPLOAD_PATH = "/api/admin/history/upload"
+UPLOAD_BODY_LIMIT = hf.MAX_UPLOAD_BYTES + 1024
 STATUS = {"no_database": 503, "damaged": 422, "no_days": 422, "bad_day": 422, "too_many_days": 422,
           "no_such_day": 404, "no_space": 507, "busy": 429, "too_big": 413, "not_history": 422, "newer": 422,
           "unsafe": 422, "bad_values": 422, "expired": 410, "nothing_new": 200, "failed": 500}
