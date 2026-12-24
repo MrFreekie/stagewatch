@@ -3470,6 +3470,7 @@
         foldCard(eventShowCard(), "event", true),
         scheduleCard(),     // summary and a link to /schedule
         foldCard(SW.reportCard(admin), "report", false),   // end-of-day show report
+        foldCard(SW.historyCard(), "history", false),      // download and load history days, free disk space
         foldCard(alarmLogCard(), "alarmlog", true),
         foldCard(alarmNoticesCard(), "notices", true),
         foldCard(dashboardsCard(), "dashboards", true),   // full width: room for the "Edit cards" panel

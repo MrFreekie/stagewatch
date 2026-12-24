@@ -44,7 +44,7 @@ from ..core.hub import Hub
 from ..core.model import Device, Entity, Kind, Marker, slugify
 from ..core.recorder import clean_note, valid_day
 from .. import diagnostics, netinfo
-from . import report_api
+from . import history_api, report_api
 from ..core import barometer as baro_mod
 from ..core import cards as cards_mod
 from ..core import sitetime
@@ -98,6 +98,8 @@ DEFAULT_BODY_OVERRIDES: dict[str, int] = {
     # Calibration import (plan §1.9): read by the browser's FileReader and sent as JSON without
     # the file's history (the page strips it), so 500 records fit well inside this.
     "/api/admin/calibrations/import": 1024 * 1024,
+    # History file upload: streamed to disk and capped in history_api (by free space), never buffered.
+    history_api.UPLOAD_PATH: 8 * 1024 ** 3 + 1024,
     # Power distribution file (a few dozen points and meters: well under 100 KB in practice).
     "/api/admin/power-tree/import": 512 * 1024,
     # Vendor log import: the file's text as JSON. A real LA Network Manager session is well under 1 MB.
@@ -3874,6 +3876,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         return diagnostics.assemble_zip(files, logs, known)
 
     report_api.register(app, hub, admin_deps)
+    history_api.register(app, hub, admin_deps)
 
     @app.get("/api/admin/diagnostics", dependencies=admin_deps)
     async def download_diagnostics():
