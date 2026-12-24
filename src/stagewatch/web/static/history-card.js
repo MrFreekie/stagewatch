@@ -27,11 +27,12 @@ SW.historyCard = (function () {
       if (!d) return;
       const used = d.total ? Math.min(100, Math.round((d.used / d.total) * 100)) : 0;
       const bar = h("progress", { max: "100", value: String(used), "aria-label": "Disk used" });
-      const left = d.days_left === null ? "" : ` At the pace so far (about ${bytes(d.per_day)} a day) that is room for about ${d.days_left} more days. This is a guess.`;
+      const room = d.days_left > 3650 ? "room for years" : `room for about ${d.days_left} more days`;
+      const left = d.days_left === null ? "" : ` At the pace so far (about ${bytes(d.per_day)} a day) that is ${room}. This is a guess.`;
       diskBox.append(
         h("p", {}, h("strong", {}, `${bytes(d.free)} free`), ` of ${bytes(d.total)} on the disk that holds the history. The history itself is ${bytes(d.history)}.${left}`),
-        bar,
-        d.low ? h("p", { class: "notice" }, `Low on space: Stagewatch cannot save readings when the disk is full. Download the old days you want to keep, then free some space (this page never deletes history).`) : null);
+        bar);
+      if (d.low) diskBox.append(h("p", { class: "notice" }, "Low on space: Stagewatch cannot save readings when the disk is full. Download the old days you want to keep, then free some space (this page never deletes history)."));
     };
 
     const picked = () => (st.days || []).filter((d) => st.picked.has(d.day));
