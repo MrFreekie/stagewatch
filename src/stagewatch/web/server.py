@@ -71,6 +71,7 @@ from ..core.clockset import ClockError, ClockSetter
 from ..updater_common import UpdaterError
 from ..version import build_info
 from .auth import COOKIE, SESSION_S, FailureLimiter, SessionSigner, hash_pin, verify_pin
+from .framing import FramingMiddleware
 from . import branding as brand
 from ..core import documents as docs_mod
 from ..core import contacts as contacts_mod
@@ -1568,6 +1569,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
     app.state.hub = hub
     app.state.updater = updater
     hub.netcheck.default_on = lambda: updater.managed
+    app.add_middleware(FramingMiddleware)
     app.add_middleware(HostCheckMiddleware, names=lambda: (hub.config.mdns_name, hub.config.allowed_hosts))
     app.add_middleware(BodySizeLimitMiddleware, default_limit=body_limit,
                        overrides={**DEFAULT_BODY_OVERRIDES, **(body_limit_overrides or {})},

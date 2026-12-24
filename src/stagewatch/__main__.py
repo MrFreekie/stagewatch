@@ -108,7 +108,10 @@ async def run(args: argparse.Namespace) -> int:
     hub.add_integration(SnmpUpsIntegration(hub, emulate=args.emulate))  # polls the UPS cards the admin added (read-only SNMP; one simulated UPS in emulate)
     hub.add_integration(PiHostIntegration(hub, emulate=args.emulate))  # runs only on a Raspberry Pi (a simulated one in emulate)
     hub.add_integration(WitmotionIntegration(hub, emulate=args.emulate))  # runs only when switched on in config.yaml (a simulated sensor in emulate)
-    addons.load_all(hub, args.emulate)  # optional add-ons from <data folder>/addons (none installed by default)
+    if args.no_addons or not hub.config.addons_enabled:   # the switch: no add-on code runs at all
+        log.info("Add-ons are switched off (%s)", "--no-addons" if args.no_addons else "addons_enabled: false in config.yaml")
+    else:
+        addons.load_all(hub, args.emulate)  # optional add-ons from <data folder>/addons (none installed by default)
     if args.emulate and seed_emulate_shelly(hub.config):   # a fresh emulate folder gets one simulated PM Mini and the Power card
         hub.save_config()
     if args.emulate and seed_emulate_push(hub.config):    # ...and simulated Shelly H&T sensors and a meter that send to the receiver
@@ -340,6 +343,7 @@ def main() -> None:
     parser.add_argument("--emulate", action="store_true",
                         help="use emulated sensor nodes instead of real hardware")
     parser.add_argument("--no-mdns", action="store_true", help="disable mDNS/zeroconf")
+    parser.add_argument("--no-addons", action="store_true", help="load no add-ons from the data folder this run")
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--version", action="version", version=version_string())
     args = parser.parse_args()

@@ -28,7 +28,7 @@ Rules for readers: never assume one row per second; a reading holds until the ne
 
 An add-on is a folder, `<data folder>/addons/<name>/`, with an `__init__.py` that defines `register(api)`. The name is lower case
 (`a-z`, `0-9`, `_`, up to 32 characters; up to 16 add-ons). It is loaded once at start-up, after the built-in integrations, by
-`core/addons.py`. Optional module values: `VERSION` and `TITLE`.
+`core/addons.py`. Optional module values: `VERSION` and `TITLE`. Add-ons run as Stagewatch itself, so keep the data folder writable by the Stagewatch account only. To load none, start with `--no-addons`, or set `addons_enabled: false` in `config.yaml` and restart; symbolic links in the add-ons folder are ignored.
 
 `api` (an `AddonApi`) gives the add-on:
 

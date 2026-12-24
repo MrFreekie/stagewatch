@@ -111,3 +111,21 @@ def test_backups_and_restores_are_owner_only(tmp_path):
     assert stat.S_IMODE((data / "secret.key").stat().st_mode) == 0o600
     displaced = next((data / "backups").glob("displaced-*"))
     assert stat.S_IMODE(displaced.stat().st_mode) == 0o700
+
+
+def test_admin_pages_refuse_to_be_framed_by_other_sites(app_hub):
+    app, _ = app_hub
+    with _client(app) as c:
+        for path in ("/admin", "/dashboard-editor"):
+            r = c.get(path)
+            assert r.headers["x-frame-options"] == "SAMEORIGIN", path
+            assert r.headers["content-security-policy"] == "frame-ancestors 'self'", path
+            assert r.headers["x-content-type-options"] == "nosniff"
+        assert "x-frame-options" not in c.get("/d/foh").headers     # dashboards can still be shown in other pages
+        assert c.get("/addons/bundle.js").headers["x-content-type-options"] == "nosniff"
+
+
+def test_addons_switch_defaults_on_and_is_saved(tmp_path):
+    from stagewatch.core.config import Config
+    assert Config().addons_enabled is True
+    assert Config.model_validate({"addons_enabled": False}).addons_enabled is False
