@@ -168,3 +168,20 @@ def test_pages_load_the_registry_before_the_bundle_and_the_bundle_before_the_pag
         html = (static / page).read_text(encoding="utf-8")
         assert html.index("/static/addons.js") < html.index("/addons/bundle.js") < html.index(script), page
         assert "/addons/bundle.css" in html
+
+
+def test_symbolic_links_are_not_loaded(tmp_path, hub):
+    real = tmp_path / "elsewhere" / "linked"
+    real.mkdir(parents=True)
+    (real / "__init__.py").write_text(DEMO)
+    (tmp_path / "addons").mkdir(exist_ok=True)
+    try:
+        (tmp_path / "addons" / "linked").symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symbolic links here")
+    assert addons.load_all(hub) == []
+    folder = make_addon(tmp_path, "plain", DEMO)
+    (tmp_path / "outside.js").write_text("alert(1)")
+    (folder / "static" / "zz.js").symlink_to(tmp_path / "outside.js")
+    (loaded,) = addons.load_all(hub)
+    assert "alert(1)" not in loaded.assets["js"]

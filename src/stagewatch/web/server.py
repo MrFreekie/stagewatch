@@ -70,7 +70,7 @@ from ..core.updater import RateLimited, Updater, message_for
 from ..core.clockset import ClockError, ClockSetter
 from ..updater_common import UpdaterError
 from ..version import build_info
-from .auth import COOKIE, SESSION_S, SessionSigner, hash_pin, verify_pin
+from .auth import COOKIE, SESSION_S, FailureLimiter, SessionSigner, hash_pin, verify_pin
 from . import branding as brand
 from ..core import documents as docs_mod
 from ..core import contacts as contacts_mod
@@ -1542,13 +1542,13 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
     logos = brand.BrandingStore(hub.data_dir, event_owner)
     documents = docs_mod.DocumentStore(hub.data_dir, event_owner)
     contacts = contacts_mod.ContactStore(hub.data_dir, event_owner)
-    failed_reveals: list[float] = []
+    reveal_limiter = FailureLimiter()
     try:
         documents.clean(hub.recorder.event_id)   # files a crash left without an index entry
     except (OSError, docs_mod.DocError):
         pass
     feed = LiveFeed(hub)
-    failed_logins: list[float] = []
+    login_limiter = FailureLimiter()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -1762,35 +1762,39 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
                                      "on this computer.")
         hub.config.admin.pin_hash = hash_pin(body.pin)
         hub.save_config()
+        signer.rotate()
         set_session(response)
         return {"ok": True}
 
-    async def check_pin(pin: str) -> None:
-        """Verify the admin PIN; failures share the login rate limiter."""
-        now = time.time()
-        failed_logins[:] = [t for t in failed_logins if now - t < 60]
-        if len(failed_logins) >= 5:
+    def client_key(request: Request) -> str:
+        return request.client.host if request.client else "?"
+
+    async def check_pin(pin: str, request: Request) -> None:
+        """Verify the admin PIN; failures share the login rate limiter (counted per client address)."""
+        key = client_key(request)
+        if login_limiter.blocked(key):
             raise HTTPException(429, "Too many attempts; wait a minute")
         if not hub.config.admin.pin_hash or not verify_pin(pin, hub.config.admin.pin_hash):
-            failed_logins.append(now)
+            login_limiter.fail(key)
             await asyncio.sleep(1.0)
             raise HTTPException(401, "Wrong PIN")
 
     @app.post("/api/admin/login", dependencies=[Depends(require_same_origin)])
-    async def login(body: PinBody, response: Response):
-        await check_pin(body.pin)
+    async def login(body: PinBody, request: Request, response: Response):
+        await check_pin(body.pin, request)
         set_session(response)
         return {"ok": True}
 
     @app.post("/api/admin/logout")
-    async def logout(response: Response):
+    async def logout(request: Request, response: Response):
+        if is_admin(request):
+            signer.rotate()   # ends every session, so a copy of this cookie stops working too
         response.delete_cookie(COOKIE)
         return {"ok": True}
 
     @app.put("/api/admin/pin", dependencies=[Depends(require_admin), Depends(require_same_origin)])
-    async def change_pin(body: ChangePinBody, response: Response):
-        if not verify_pin(body.current, hub.config.admin.pin_hash):
-            raise HTTPException(401, "Current PIN is wrong")
+    async def change_pin(body: ChangePinBody, request: Request, response: Response):
+        await check_pin(body.current, request)
         hub.config.admin.pin_hash = hash_pin(body.new)
         hub.save_config()
         signer.rotate()
@@ -3443,16 +3447,15 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         return JSONResponse(public_contacts(dashboard, not hub.config.contacts.reveal_pin_hash), headers=NO_STORE)
 
     @app.post("/api/contacts/reveal", dependencies=[Depends(require_same_origin)])
-    async def reveal_contacts(body: ContactsRevealBody):
+    async def reveal_contacts(body: ContactsRevealBody, request: Request):
         """The phone numbers this dashboard may show, after the reveal PIN. Its own rate limiter."""
         pin_hash = hub.config.contacts.reveal_pin_hash
         if pin_hash:
-            now = time.time()
-            failed_reveals[:] = [t for t in failed_reveals if now - t < 60]
-            if len(failed_reveals) >= 5:
+            key = client_key(request)
+            if reveal_limiter.blocked(key):
                 raise HTTPException(429, "Too many attempts; wait a minute")
             if not verify_pin(body.pin, pin_hash):
-                failed_reveals.append(now)
+                reveal_limiter.fail(key)
                 await asyncio.sleep(1.0)
                 raise HTTPException(401, "Wrong PIN")
         return JSONResponse(public_contacts(body.dashboard, True), headers=NO_STORE)
@@ -3761,17 +3764,17 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         return {"channel": await updater.set_channel(body.channel)}
 
     @app.post("/api/admin/software/update", dependencies=admin_deps)
-    async def software_update(body: UpdateBody):
+    async def software_update(body: UpdateBody, request: Request):
         if not updater.mutable:  # 409 not_managed before asking for a PIN
             raise UpdaterError("not_managed")
-        await check_pin(body.pin)
+        await check_pin(body.pin, request)
         return await updater.update(body.channel, body.target_sha)
 
     @app.post("/api/admin/software/rollback", dependencies=admin_deps)
-    async def software_rollback(body: RollbackBody):
+    async def software_rollback(body: RollbackBody, request: Request):
         if not updater.mutable:
             raise UpdaterError("not_managed")
-        await check_pin(body.pin)
+        await check_pin(body.pin, request)
         return await updater.rollback(body.history_id)
 
     # ------------------------------------------------------------ clock

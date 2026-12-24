@@ -2246,5 +2246,9 @@ def reset_admin_pin(data_dir: Path) -> str:
                 bak_raw["admin"]["pin_hash"] = ""
                 _write_yaml_atomic(bak, bak_raw)
     (data_dir / ALLOW_ONBOARDING_FLAG).write_text("created by 'stagewatch reset-admin-pin'\n", encoding="utf-8")
+    try:   # a new signing key is made at the next start, so no earlier session survives the reset
+        (data_dir / "secret.key").unlink()
+    except OSError:
+        pass
     return ("Admin PIN cleared." if cleared else "No admin PIN was stored.") + \
         " Restart Stagewatch, then open /admin to set a new PIN."
