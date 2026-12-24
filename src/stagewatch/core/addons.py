@@ -14,7 +14,8 @@ What an add-on can do, through the ``AddonApi`` it is given:
 * the add-on's ``static/*.js`` and ``static/*.css`` files (in name order) are loaded by the dashboard, the card
   editor and the admin page.
 
-The add-on folder is trusted code with the same rights as Stagewatch itself: only install one you trust.
+The add-on folder is trusted code with the same rights as Stagewatch itself: only install one you trust, and
+keep the data folder writable by the Stagewatch user alone. Symbolic links in the add-ons folder are ignored.
 This module knows nothing about any particular add-on.
 """
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -111,7 +113,7 @@ def _asset(folder: Path, ext: str) -> str:
     out, total = [], 0
     try:
         for p in sorted((folder / "static").glob(f"*.{ext}")):
-            if p.is_file():
+            if p.is_file() and not p.is_symlink():   # a link could point anywhere on the computer
                 total += p.stat().st_size
                 if total > MAX_ASSET_BYTES:
                     log.warning("Add-on %s: its .%s files are too large and were not all loaded", folder.name, ext)
@@ -127,10 +129,19 @@ def load_all(hub, emulate: bool = False, root: Path | None = None) -> list[Loade
     root = Path(root) if root is not None else hub.data_dir / FOLDER
     loaded: list[LoadedAddon] = []
     try:
-        folders = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))) if root.is_dir() else []
+        folders = sorted(p for p in root.iterdir()
+                         if p.is_dir() and not p.is_symlink() and not p.name.startswith((".", "_"))) if root.is_dir() else []
     except OSError:
         log.exception("Could not list the add-ons folder")
         return loaded
+    if folders and os.name == "posix":
+        for guarded in (root, root.parent):   # anyone who can write here can run code as Stagewatch
+            try:
+                if guarded.stat().st_mode & 0o022:
+                    log.warning("The folder %s can be changed by other accounts; add-ons run as Stagewatch, "
+                                "so restrict it to the Stagewatch user (chmod go-w)", guarded)
+            except OSError:
+                pass
     for folder in folders[:MAX_ADDONS]:
         name = folder.name
         if not NAME_RE.match(name) or not (folder / "__init__.py").is_file():
@@ -155,6 +166,6 @@ def load_all(hub, emulate: bool = False, root: Path | None = None) -> list[Loade
             sys.modules.pop(mod_name, None)
         loaded.append(entry)
         if not entry.error:
-            log.info("Add-on %s loaded", name)
+            log.info("Add-on %s loaded from %s", name, folder)
     hub.addons = loaded
     return loaded

@@ -95,6 +95,14 @@ def _iter_dir_files(root: Path):
             yield p
 
 
+def _private(path: Path) -> None:
+    """Owner-only (best effort; a no-op on file systems without modes). Backups hold the session key and PIN hash."""
+    try:
+        os.chmod(path, 0o700 if path.is_dir() else 0o600)
+    except OSError:
+        pass
+
+
 def create_backup(data_dir: Path, state_dir: Path, backup_id: str | None = None, *,
                   from_sha: str = "", to_sha: str = "", keep: int = RETENTION) -> dict:
     """Back up the data dir; write the sha256 manifest into the admin-only state dir."""
@@ -105,12 +113,15 @@ def create_backup(data_dir: Path, state_dir: Path, backup_id: str | None = None,
     if dest.exists() or manifest_file.exists():
         raise UpdaterError("backup_failed", "backup id already exists")
     dest.mkdir(parents=True)
+    _private(backups_root(data_dir))
+    _private(dest)
     try:
         files: dict[str, str] = {}
         for name in FILES:
             src = data_dir / name
             if src.is_file():
                 shutil.copyfile(src, dest / name)
+                _private(dest / name)
                 files[name] = sha256_file(dest / name)
         for dname in DIRS:
             src_dir = data_dir / dname
@@ -119,11 +130,14 @@ def create_backup(data_dir: Path, state_dir: Path, backup_id: str | None = None,
                     rel = PurePosixPath(dname, *f.relative_to(src_dir).parts)
                     target = dest.joinpath(*rel.parts)
                     target.parent.mkdir(parents=True, exist_ok=True)
+                    _private(target.parent)
                     shutil.copyfile(f, target)
+                    _private(target)
                     files[str(rel)] = sha256_file(target)
         db = data_dir / DB_NAME
         if db.is_file():
             backup_db(db, dest / DB_NAME)
+            _private(dest / DB_NAME)
             files[DB_NAME] = sha256_file(dest / DB_NAME)
         manifest = {"format": 1, "id": backup_id, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     "from_sha": from_sha, "to_sha": to_sha, "files": files, "size": dir_size(dest)}
@@ -252,6 +266,7 @@ def restore_backup(data_dir: Path, state_dir: Path, backup_id: str, on_displaced
         n += 1
         displaced = backups_root(data_dir) / f"displaced-{utc_stamp()}-{n}"
     displaced.mkdir(parents=True)
+    _private(displaced)
     if on_displaced is not None:
         on_displaced(displaced)
 
@@ -272,6 +287,8 @@ def restore_backup(data_dir: Path, state_dir: Path, backup_id: str, on_displaced
             dst = data_dir.joinpath(*parts)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root.joinpath(*parts), dst)
+            if len(parts) == 1 and parts[0] in FILES:
+                _private(dst)   # the restored key and settings stay owner-only
             if sha256_file(dst) != digest:
                 raise UpdaterError("restore_failed", f"copy of {rel} does not match")
     except (OSError, UpdaterError) as e:
