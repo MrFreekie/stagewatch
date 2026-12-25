@@ -130,6 +130,13 @@ def channel_rating(cfg: ShellyDeviceConfig, key: str) -> float | None:
     return power_tree.effective_limit(breaker, device)[0]
 
 
+def _made_for(t: Threshold, device_id: str) -> bool:
+    """True for a load warning that "Add warnings" made for this meter.  The id alone is not enough:
+    meters "rack" and "rack_b" give ids that both start with "shelly_rack_", so the entity (which starts
+    with the meter's own id and a dot) has to match too."""
+    return t.id.startswith(f"shelly_{device_id}_") and t.entity.split(".", 1)[0] == device_id
+
+
 def public_extra(cfg: ShellyDeviceConfig) -> dict:
     """The public bits of a meter's settings the Power card needs: ratings, labels, phases. No address."""
     out: dict = {}
@@ -738,7 +745,7 @@ class ShellyIntegration(Integration):
             raise ValueError("Enter a rating in amps and save first" if not currents else
                              "Enter the meter's rating in amps and save first")
         prefix = f"shelly_{cfg.id}_"
-        keep = [t for t in self.hub.config.thresholds if not t.id.startswith(prefix)]
+        keep = [t for t in self.hub.config.thresholds if not _made_for(t, cfg.id)]
         made = []
         for e, rating in rated:
             tag = e.id.split(".", 1)[1]
@@ -757,7 +764,7 @@ class ShellyIntegration(Integration):
             cfg = next((c for c in self.hub.config.shelly_devices if c.id == device_id), None)
             if cfg is None:
                 raise LookupError
-            self.hub.config.thresholds = [t for t in self.hub.config.thresholds if not t.id.startswith(f"shelly_{cfg.id}_")]
+            self.hub.config.thresholds = [t for t in self.hub.config.thresholds if not _made_for(t, cfg.id)]
             self._set_notice(cfg.id + ".volts", False, 0, "")
             self._set_notice(cfg.id + ".freq", False, 0, "")
             self._transport.remove(cfg.mac)

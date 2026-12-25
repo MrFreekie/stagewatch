@@ -47,8 +47,9 @@ to add them, or **Cancel**.
 - Days already here (same show name and start time) are skipped. Loading the same file twice changes
   nothing. Nothing is overwritten or deleted.
 - Loaded days are added as past days. They never become the day being recorded.
-- A big file can take several minutes. Stagewatch keeps recording meanwhile, but a very long load can
-  briefly hold up saving new readings; they are kept in memory and written afterwards.
+- A big file can take several minutes. Stagewatch keeps recording meanwhile: a load writes a few thousand
+  readings at a time with a pause between, so new readings are saved as usual. If a load stops part way, the half-loaded day is removed.
+  Not yet timed on a real full-day file or on a Raspberry Pi.
 - The file is untrusted. It must have been made by this card, from the same or an older version of
   Stagewatch. Files with anything unexpected inside (triggers, views, impossible readings) are refused.
   Only readings, markers, alarms, the running order and device log lines are taken. Settings, PINs,

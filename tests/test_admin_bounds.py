@@ -59,3 +59,23 @@ def test_osc_needs_a_host_and_caps_the_destinations(client):
     keep = client.hub.config.osc_out.include_advice
     assert put([{"host": "192.168.1.9", "port": 9000}]).status_code == 200
     assert client.hub.config.osc_out.include_advice == keep
+
+
+def test_threshold_with_no_entity_is_refused(client):
+    """A blank entity never alarms and nothing says so, so a save with one is refused untouched."""
+    ok = {"id": "t1", "entity": "ghost.temperature", "above": 30.0}
+    assert client.put("/api/admin/thresholds", json=[ok]).status_code == 200
+    for blank in ("", "  "):
+        r = client.put("/api/admin/thresholds", json=[{**ok, "entity": blank}])
+        assert r.status_code == 422, blank
+    assert [t.entity for t in client.hub.config.thresholds] == ["ghost.temperature"]
+
+
+def test_threshold_card_keeps_an_entity_the_hub_does_not_list():
+    """The card must add a labelled option for a saved entity that is not listed, as the Sound level card does."""
+    from pathlib import Path
+    import stagewatch
+    js = (Path(stagewatch.__file__).parent / "web" / "static" / "admin.js").read_text(encoding="utf-8")
+    card = js[js.index("function thresholdsCard()"):]
+    card = card[:card.index("sel.value = t.entity")]
+    assert "not connected now" in card and "entityOpts.some" in card

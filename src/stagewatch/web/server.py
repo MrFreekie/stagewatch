@@ -2200,6 +2200,8 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         if len(ids) != len(set(ids)):
             raise HTTPException(422, "Threshold ids must be unique")
         for t in body:
+            if not t.entity.strip():
+                raise HTTPException(422, "Choose what the limit watches. Nothing has been changed.")
             if t.enabled and t.above is None and t.below is None:
                 raise HTTPException(422, "Give the limit an Above or a Below value, or switch it off. Nothing has been changed.")
             if t.above is not None and t.below is not None and t.below >= t.above:

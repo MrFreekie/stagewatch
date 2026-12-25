@@ -1613,3 +1613,19 @@ def test_the_patch_route_refuses_an_unknown_circuit_with_fixed_text(client):
     assert r.status_code == 422 and "pm9_9" not in r.text and "no such circuit" in r.json()["detail"]
     assert client.patch("/api/admin/shelly/rack", json={"channels": [{"key": "pm1_0", "label": "ok"}]}).status_code == 200
     assert client.hub.config.shelly_devices[0].channels[0].label == "ok"
+
+
+async def test_add_warnings_and_remove_leave_a_meter_with_a_longer_matching_id_alone(hub):
+    """Regression: meters "rack" and "rack_b" share the id prefix "shelly_rack_"; changing or removing one
+    deleted the other's load alarms."""
+    integ, _ = await make(hub, ShellyDeviceConfig(id="rack", host=HOST, mac=MAC, name="Rack", area="FOH", rating_a=16))
+    feed(integ, pm(100.0, 230.0, 1.8, 1000.0), T0)
+    other = [Threshold(id=f"shelly_rack_b_pm1_0_current_{p}", entity="rack_b.pm1_0_current", above=10.0 + p / 100)
+             for p in (80, 100)]
+    hub.config.thresholds = list(other)
+    assert integ.apply_warnings("rack") == 2
+    assert integ.apply_warnings("rack") == 2
+    ids = {t.id for t in hub.config.thresholds}
+    assert {t.id for t in other} <= ids and len(ids) == 4
+    await integ.remove("rack")
+    assert {t.id for t in hub.config.thresholds} == {t.id for t in other}
