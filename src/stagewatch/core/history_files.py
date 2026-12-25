@@ -126,7 +126,8 @@ def list_days(conn: sqlite3.Connection, site) -> list[dict]:
     cols = columns(conn, "shows")
     day_col = "day" if "day" in cols else "NULL"
     shows = [{"id": r[0], "name": r[1], "started": r[2], "ended": r[3], "day": r[4]}
-             for r in conn.execute(f"SELECT id, name, started, ended, {day_col} FROM shows ORDER BY id")]
+             for r in conn.execute(f"SELECT id, name, started, ended, {day_col} FROM shows ORDER BY id")
+             if not str(r[1]).startswith(LOADING_PREFIX)]
     counts = dict(conn.execute("SELECT show_id, COUNT(*) FROM states GROUP BY show_id").fetchall())
     days: dict[str, dict] = {}
     for s in shows:
@@ -208,6 +209,8 @@ def list_days_shows(conn: sqlite3.Connection, site) -> list[dict]:
     rows = conn.execute(f"SELECT id, name, started, ended, {ev_col}, {day_col} FROM shows ORDER BY id").fetchall()
     out = []
     for r in rows:
+        if str(r[1]).startswith(LOADING_PREFIX):
+            continue   # a load is writing it now, or was cut off and start-up removes it
         s = {"id": r[0], "name": r[1], "started": r[2], "ended": r[3], "event_id": r[4], "day": r[5]}
         s["day"] = _day_of(s, site)
         out.append(s)
@@ -416,10 +419,25 @@ def _discard_partial(db: sqlite3.Connection, show_id: int) -> None:
     db.commit()
 
 
+def leftover_show_ids(db: sqlite3.Connection) -> list[int]:
+    """Shows a load left half written (the server was stopped part way)."""
+    return [r[0] for r in db.execute("SELECT id FROM shows WHERE substr(name, 1, ?) = ?",
+                                     (len(LOADING_PREFIX), LOADING_PREFIX)).fetchall()]
+
+
 def _discard_leftovers(db: sqlite3.Connection) -> None:
-    for (sid,) in db.execute("SELECT id FROM shows WHERE name LIKE ? ESCAPE '\\'",
-                             (LOADING_PREFIX + "%",)).fetchall():
+    for sid in leftover_show_ids(db):
         _discard_partial(db, sid)
+
+
+def discard_leftovers(db_path: Path, ids: list[int]) -> None:
+    """Remove the half-written shows with these ids (taken at start-up, before any new load can begin)."""
+    db = sqlite3.connect(str(db_path), timeout=60.0, isolation_level=None)
+    try:
+        for sid in ids:
+            _discard_partial(db, sid)
+    finally:
+        db.close()
 
 
 def apply_file(path: Path, db_path: Path, site, progress: Callable[[str], None] | None = None,
