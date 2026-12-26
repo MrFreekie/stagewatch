@@ -101,6 +101,18 @@ def test_condition_alarm_clears_and_returns_like_a_threshold_one():
     assert eng.active["snmpups:u:battery"].cleared_at == 0
 
 
+def test_lost_contact_is_reported_as_lost_not_cleared():
+    eng = AlarmEngine()
+    eng.set_condition("snmpups:u:battery", True, 2, "UPS: on battery", 1.0)
+    eng.set_condition("snmpups:u:battery", False, 0, "", 5.0, lost=True)
+    d = eng.to_list()[0]
+    assert d["cleared_at"] == 5.0 and d["lost"] is True
+    eng.set_condition("snmpups:u:battery", True, 2, "UPS: on battery", 6.0)
+    assert eng.to_list()[0]["lost"] is False
+    eng.set_condition("snmpups:u:battery", False, 0, "", 7.0)
+    assert eng.to_list()[0]["lost"] is False
+
+
 def test_deleting_the_threshold_drops_a_cleared_alarm():
     eng = AlarmEngine()
     run(eng, 35.0, 10.0)
@@ -122,5 +134,5 @@ def test_alarm_bar_is_sticky_under_the_header():
 
 def test_dashboard_marks_cleared_alarms_and_still_offers_acknowledge():
     js = read("dashboard.js")
-    assert "cleared_at" in js and "not acknowledged" in js
+    assert "cleared_at" in js and "SW.clearedNote" in js and "contact lost" in read("common.js")
     assert re.search(r'\$\("ack"\)\.hidden = !\(canAck && \(state\.sounding \|\| waiting\)\)', js)

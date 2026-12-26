@@ -328,10 +328,11 @@ class RmeIntegration(Integration):
                 self.hub.update_state(f"{unit.device_id}.{suffix}", value)
                 unit.pushed[suffix] = (value, now)
 
-    def _clear_alarms(self, unit: _Unit, latch: bool = True) -> None:
-        self._set_alarms(unit, {}, force=True, latch=latch)
+    def _clear_alarms(self, unit: _Unit, latch: bool = True, lost: bool = False) -> None:
+        self._set_alarms(unit, {}, force=True, latch=latch, lost=lost)
 
-    def _set_alarms(self, unit: _Unit, wanted: dict, force: bool = False, latch: bool = True) -> None:
+    def _set_alarms(self, unit: _Unit, wanted: dict, force: bool = False, latch: bool = True,
+                    lost: bool = False) -> None:
         """Make the unit's alarm conditions match ``wanted``. Each condition changes at most once in
         ALARM_GAP_S (a flapping lock or a hostile unit cannot cost a database write and a broadcast per
         frame); a change held back is applied by ``tick`` with whatever is wanted by then."""
@@ -348,7 +349,7 @@ class RmeIntegration(Integration):
             if not force and last is not None and clock - last < ALARM_GAP_S:
                 continue
             if want is None:
-                change = self.hub.alarms.set_condition(f"rme:{unit.cfg.id}:{key}", False, 0, "", now, latch=latch)
+                change = self.hub.alarms.set_condition(f"rme:{unit.cfg.id}:{key}", False, 0, "", now, latch=latch, lost=lost)
                 unit.alarm_applied.pop(key, None)
             else:
                 change = self.hub.alarms.set_condition(f"rme:{unit.cfg.id}:{key}", True, want[0], want[1], now, silent=True)
@@ -395,7 +396,7 @@ class RmeIntegration(Integration):
         was_up = unit.phase == "up"
         unit.phase, unit.detail = "down", detail
         unit.last_status = None
-        self._clear_alarms(unit)                # the last answer is old now; the offline notice takes over
+        self._clear_alarms(unit, lost=True)     # the last answer is old now; the offline notice takes over
         if was_up:
             unit.outage_at = self._clock()
             self._emit(unit, "link_down", "went offline")

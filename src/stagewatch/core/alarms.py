@@ -31,6 +31,7 @@ class ActiveAlarm:
     acked: bool = False
     silent: bool = False  # on-screen notice only: never sounds, never counts toward max_level. Level 2 and 3 are never silent.
     quiet: bool = False   # what the source asked for; the level decides whether it is honoured
+    lost: bool = False       # it ended because contact with its source was lost, not because the condition was seen to end
     cleared_at: float = 0.0  # a loud alarm whose condition went away before it was acknowledged (0 = still on)
     changed: float = 0.0   # when the alarm was raised or its condition last changed (the notice timers)
     acked_at: float = 0.0  # when it was acknowledged (0 = not)
@@ -51,7 +52,7 @@ class ActiveAlarm:
     def to_dict(self) -> dict:
         return {"id": self.id, "level": self.level, "level_name": LEVEL_NAMES.get(self.level, ""),
                 "message": self.message, "since": self.since, "acked": self.acked, "silent": self.silent,
-                "cleared_at": self.cleared_at or None}
+                "cleared_at": self.cleared_at or None, "lost": self.lost and bool(self.cleared_at)}
 
 
 @dataclass
@@ -157,15 +158,17 @@ class AlarmEngine:
 
     @staticmethod
     def _reraise(alarm: ActiveAlarm, message: str, level: int, now: float) -> None:
-        alarm.cleared_at, alarm.acked, alarm.acked_at = 0.0, False, 0.0
+        alarm.cleared_at, alarm.acked, alarm.acked_at, alarm.lost = 0.0, False, 0.0, False
         alarm.message, alarm.level, alarm.since, alarm.changed = message, level, now, now
         alarm.silent = alarm.quiet and level < LOUD_LEVEL
 
     def set_condition(self, alarm_id: str, active: bool, level: int, message: str,
-                      now: float, silent: bool = False, status: str = "", latch: bool = True) -> AlarmChange | None:
+                      now: float, silent: bool = False, status: str = "", latch: bool = True,
+                      lost: bool = False) -> AlarmChange | None:
         """Raise/clear a non-threshold alarm (e.g. device missing). A live alarm whose text or
         level changes returns a "change" so open screens and the log hear about it. ``latch=False`` on a clear
-        drops the alarm outright (its source is being removed), even if it was never acknowledged."""
+        drops the alarm outright (its source is being removed), even if it was never acknowledged.
+        ``lost=True`` on a clear says contact with the source was lost, so the condition is not known to have ended."""
         current = self.active.get(alarm_id)
         if active and current is None:
             alarm = ActiveAlarm(alarm_id, level, message, now, silent=silent, status=status)
@@ -177,6 +180,7 @@ class AlarmEngine:
             if not latch:
                 del self.active[alarm_id]
                 return AlarmChange(current, "clear")
+            current.lost = lost
             return self._clear(alarm_id, current, now)
         if active and current is not None and current.latched:
             self._reraise(current, message, level, now)

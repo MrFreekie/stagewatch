@@ -122,12 +122,17 @@ SW.MSG_SEV = {
   warning: { rank: 2, word: "Warning", symbol: "▲", name: "warning" },
   info: { rank: 1, word: "Information", symbol: "i", name: "information" },
 };
+// What is actually known about an alert that is no longer active but was never acknowledged.
+SW.clearedNote = function (a) {
+  const t = SW.fmtTime(a.cleared_at);
+  return a.lost ? ` (contact lost ${t} while this was on: it may still be, not acknowledged)` : ` (cleared ${t}, not acknowledged)`;
+};
 SW.messageSummary = function (alarms, elapsedS, sounding) {
   const split = SW.splitAlarms(alarms || [], elapsedS);
   const items = [];
   const add = (a, older) => {
     const sev = a.silent ? "info" : (a.acked ? "warning" : "alarm");
-    items.push({ id: a.id, sev: sev, text: a.message + (a.cleared_at ? ` (cleared ${SW.fmtTime(a.cleared_at)}, not acknowledged)` : ""), since: a.since, older: older });
+    items.push({ id: a.id, sev: sev, text: a.message + (a.cleared_at ? SW.clearedNote(a) : ""), since: a.since, older: older });
   };
   split.shown.forEach((a) => add(a, false));
   split.older.forEach((a) => add(a, true));

@@ -200,3 +200,30 @@ async def test_a_unit_that_goes_away_says_so_with_its_age(hub):
         assert u["last_age_s"] is not None and u["last_age_s"] >= 5
     finally:
         await integ.stop()
+
+
+async def test_card_lost_while_on_battery_is_not_shown_as_cleared(hub):
+    """A power cut can kill the network card. The 'on battery' line must then say contact was lost."""
+    tk = Ticker()
+    state = {"fail": False}
+
+    async def fake_poll(cfg):
+        if state["fail"]:
+            raise UpsError("No answer from the UPS card")
+        return "apc", {"output_status": 3, "battery_pct": 90}   # 3 = on battery
+
+    hub.config.ups_devices = [UpsDeviceConfig(id="rack_ups", host="192.168.1.20", poll_s=5)]
+    integ = SnmpUpsIntegration(hub, poll_fn=fake_poll, clock=tk.clock, sleep=tk.sleep)
+    hub.add_integration(integ)
+    await integ.start()
+    try:
+        await tk.step(0)
+        await until(lambda: "snmpups:rack_ups:battery" in hub.alarms.active)
+        state["fail"] = True
+        await tk.step(5, 3)
+        await until(lambda: hub.snapshot()["ups_units"]["units"][0]["status"] == "offline")
+        a = hub.alarms.active["snmpups:rack_ups:battery"]
+        assert a.cleared_at and a.lost and not hub.alarms.sounding
+        assert [x for x in hub.alarm_notices() if x["id"] == a.id][0]["lost"] is True
+    finally:
+        await integ.stop()

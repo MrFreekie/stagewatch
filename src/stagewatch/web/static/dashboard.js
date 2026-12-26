@@ -205,7 +205,7 @@
       + (state.sounding ? " sounding" : "");
     // An alert or stop that cleared by itself stays listed, with the time, until someone acknowledges it.
     const line = (a) => h("li", { class: a.silent ? "silent" : (a.cleared_at ? "cleared" : "") }, h("span", { class: "lvl" }, a.silent ? "notice" : a.level_name), h("span", { class: "sr-only" }, ": "), a.message,
-      a.cleared_at ? h("span", { class: "cleared-note" }, ` (cleared ${SW.fmtTime(a.cleared_at)}, not acknowledged)`) : null,
+      a.cleared_at ? h("span", { class: "cleared-note" }, SW.clearedNote(a)) : null,
       a.acked ? h("span", { class: "muted" }, " (acknowledged)") : null);
     const fold = older.length ? h("li", { class: "older" },
       h("details", { open: olderOpen, ontoggle: (ev) => { olderOpen = ev.target.open; } },
