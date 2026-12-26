@@ -10,7 +10,9 @@ KNOWN_TALL_ON_WALL = {"power-card", "power-tree-card"}   # 3,700 px and 1,800 px
 MAX_HEADER_FRAC = 0.30       # of the phone screen height
 
 CONTRAST_JS = r"""() => {
-  const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return {r:m[0],g:m[1],b:m[2],a:m.length>3?m[3]:1}; };
+  // color-mix() computes to "color(srgb 0.9 0.86 0.79)", with channels from 0 to 1, not 0 to 255.
+  const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1;
+    return {r:m[0]*k,g:m[1]*k,b:m[2]*k,a:m.length>3?m[3]:1}; };
   const lum = (c) => { const f = (v) => { v/=255; return v<=0.03928 ? v/12.92 : Math.pow((v+0.055)/1.055, 2.4); };
     return 0.2126*f(c.r)+0.7152*f(c.g)+0.0722*f(c.b); };
   const bg = (el) => { for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c.a > 0.9) return c; }
@@ -59,6 +61,23 @@ def test_dashboard_touch_targets(open_page, size, theme):
 @pytest.mark.parametrize("size,theme", COMBOS)
 def test_dashboard_contrast(open_page, size, theme):
     page, _ = open_page(DASH[size], size, theme)
+    bad = page.evaluate(CONTRAST_JS)
+    assert not bad, bad[:15]
+
+
+@pytest.mark.parametrize("theme", ["day", "night"])
+@pytest.mark.parametrize("level", ["l1", "l2", "l3", "notice"])
+def test_alarm_bar_labels_readable(open_page, theme, level):
+    """The alarm bar's tinted backgrounds are colour-mix() values; the labels on them must stay readable.
+
+    The live bar only holds these states while an alarm is up, so show each one by hand."""
+    page, _ = open_page(DASH["phone"], "phone", theme)
+    page.evaluate("""(level) => {
+      const bar = document.querySelector('.alarm-bar');
+      bar.className = 'alarm-bar show ' + level;
+      bar.innerHTML = '<ul><li class="cleared"><span class="lvl">alert</span>Feed 1 <span class="cleared-note">(cleared 19:27, not acknowledged)</span></li>'
+        + '<li><span class="lvl">notice</span>Meter 2 high</li></ul>';
+    }""", level)
     bad = page.evaluate(CONTRAST_JS)
     assert not bad, bad[:15]
 
