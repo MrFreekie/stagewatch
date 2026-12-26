@@ -126,7 +126,8 @@ def list_days(conn: sqlite3.Connection, site) -> list[dict]:
     cols = columns(conn, "shows")
     day_col = "day" if "day" in cols else "NULL"
     shows = [{"id": r[0], "name": r[1], "started": r[2], "ended": r[3], "day": r[4]}
-             for r in conn.execute(f"SELECT id, name, started, ended, {day_col} FROM shows ORDER BY id")]
+             for r in conn.execute(f"SELECT id, name, started, ended, {day_col} FROM shows ORDER BY id")
+             if not str(r[1]).startswith(LOADING_PREFIX)]
     counts = dict(conn.execute("SELECT show_id, COUNT(*) FROM states GROUP BY show_id").fetchall())
     days: dict[str, dict] = {}
     for s in shows:
@@ -208,6 +209,8 @@ def list_days_shows(conn: sqlite3.Connection, site) -> list[dict]:
     rows = conn.execute(f"SELECT id, name, started, ended, {ev_col}, {day_col} FROM shows ORDER BY id").fetchall()
     out = []
     for r in rows:
+        if str(r[1]).startswith(LOADING_PREFIX):
+            continue   # a load is writing it now, or was cut off and start-up removes it
         s = {"id": r[0], "name": r[1], "started": r[2], "ended": r[3], "event_id": r[4], "day": r[5]}
         s["day"] = _day_of(s, site)
         out.append(s)
@@ -387,16 +390,69 @@ def _event_for(db: sqlite3.Connection, src: sqlite3.Connection, event_id, cache:
     return new
 
 
+# A show being loaded is written in short transactions (a few thousand rows at a time) under this
+# name, so the write lock is never held for a whole show and the live recorder is never kept waiting.
+# The real name is put back in the last step, so a show is still whole or not there: a load that stops
+# part way removes what it wrote, and a crash leaves rows under this name that the next load removes.
+LOADING_PREFIX = "\u2063loading\u2063 "
+PAUSE_S = 0.02   # between batches, so the recorder's flush gets the lock
+_DELETE_BATCH = 20_000
+
+
+def _discard_partial(db: sqlite3.Connection, show_id: int) -> None:
+    """Remove a half-loaded show in small steps."""
+    while True:
+        db.execute("BEGIN IMMEDIATE")
+        gone = db.execute("DELETE FROM states WHERE rowid IN (SELECT rowid FROM states WHERE show_id = ? LIMIT ?)",
+                          (show_id, _DELETE_BATCH)).rowcount
+        db.commit()
+        if gone < _DELETE_BATCH:
+            break
+        time.sleep(PAUSE_S)
+    db.execute("BEGIN IMMEDIATE")
+    for name in ("markers", "alarm_log", "schedule_items", "device_log"):
+        try:
+            db.execute(f"DELETE FROM {name} WHERE show_id = ?", (show_id,))
+        except sqlite3.Error:
+            pass
+    db.execute("DELETE FROM shows WHERE id = ?", (show_id,))
+    db.commit()
+
+
+def leftover_show_ids(db: sqlite3.Connection) -> list[int]:
+    """Shows a load left half written (the server was stopped part way)."""
+    return [r[0] for r in db.execute("SELECT id FROM shows WHERE substr(name, 1, ?) = ?",
+                                     (len(LOADING_PREFIX), LOADING_PREFIX)).fetchall()]
+
+
+def _discard_leftovers(db: sqlite3.Connection) -> None:
+    for sid in leftover_show_ids(db):
+        _discard_partial(db, sid)
+
+
+def discard_leftovers(db_path: Path, ids: list[int]) -> None:
+    """Remove the half-written shows with these ids (taken at start-up, before any new load can begin)."""
+    db = sqlite3.connect(str(db_path), timeout=60.0, isolation_level=None)
+    try:
+        for sid in ids:
+            _discard_partial(db, sid)
+    finally:
+        db.close()
+
+
 def apply_file(path: Path, db_path: Path, site, progress: Callable[[str], None] | None = None,
                deadline_s: float = 3600.0) -> dict:
     """Copy every day in a checked file that is not already here into the history, one show at a time
     (a show goes in whole or not at all; loading again carries on where it stopped).  Uses its own
-    connection with a long wait, so the recorder keeps its readings and retries if it is held up."""
+    connection and writes in short transactions with a pause between them, so the recorder keeps
+    recording while a long day is loaded."""
     info = check_file(path, deadline_s)
     src = _open_untrusted(path, deadline_s)
-    db = sqlite3.connect(str(db_path), timeout=60.0)
+    db = sqlite3.connect(str(db_path), timeout=60.0, isolation_level=None)
     added = skipped = readings = 0
+    new_id = None
     try:
+        _discard_leftovers(db)
         have = _existing_keys(db)
         src_tables = tables(src)
         events: dict = {}
@@ -404,6 +460,7 @@ def apply_file(path: Path, db_path: Path, site, progress: Callable[[str], None] 
             if (s["name"], round(s["started"])) in have:
                 skipped += 1
                 continue
+            new_id = None
             try:
                 db.execute("BEGIN IMMEDIATE")
                 ended = s["ended"] if s["ended"] is not None else s["started"]
@@ -413,18 +470,29 @@ def apply_file(path: Path, db_path: Path, site, progress: Callable[[str], None] 
                                                                (s["id"],)).fetchone()[0], events)
                 day = s["day"] or sitetime.show_day(s["started"], site).isoformat()
                 new_id = db.execute("INSERT INTO shows (name, started, ended, event_id, day) VALUES (?,?,?,?,?)",
-                                    (s["name"], s["started"], ended, event_id, day)).lastrowid
-                readings += _copy_states(src, db, s["id"], new_id)
+                                    (LOADING_PREFIX + s["name"], s["started"], ended, event_id, day)).lastrowid
+                db.commit()
+                readings_here = _copy_states(src, db, s["id"], new_id)
+                db.execute("BEGIN IMMEDIATE")
                 for name in ("markers", "alarm_log", "schedule_items", "device_log"):
                     if name in src_tables:
                         _copy_table(name, src, db, s["id"], new_id)
+                db.execute("UPDATE shows SET name = ? WHERE id = ?", (s["name"], new_id))
                 db.commit()
+                readings += readings_here
+                new_id = None
                 added += 1
                 have.add((s["name"], round(s["started"])))
                 if progress:
                     progress(f"{added} of {len(info['shows'])}")
             except BaseException:
-                db.rollback()
+                try:
+                    if db.in_transaction:
+                        db.rollback()
+                    if new_id is not None:
+                        _discard_partial(db, new_id)
+                except sqlite3.Error:
+                    log.warning("could not remove a half-loaded show; the next load removes it")
                 raise
     except sqlite3.Error:
         log.warning("loading a history file stopped part way (%d shows added)", added)
@@ -442,9 +510,12 @@ def _copy_states(src: sqlite3.Connection, db: sqlite3.Connection, old: int, new:
         chunk = cur.fetchmany(BATCH)
         if not chunk:
             return n
-        db.executemany("INSERT INTO states (show_id, ts, entity_id, value) VALUES (?,?,?,?)",
-                       [(new, float(ts), _text(eid, 200), None if v is None else float(v)) for ts, eid, v in chunk])
+        rows = [(new, float(ts), _text(eid, 200), None if v is None else float(v)) for ts, eid, v in chunk]
+        db.execute("BEGIN IMMEDIATE")   # one short write per batch; the lock is free in between
+        db.executemany("INSERT INTO states (show_id, ts, entity_id, value) VALUES (?,?,?,?)", rows)
+        db.commit()
         n += len(chunk)
+        time.sleep(PAUSE_S)
 
 
 def _copy_table(name: str, src: sqlite3.Connection, db: sqlite3.Connection, old: int, new: int) -> None:

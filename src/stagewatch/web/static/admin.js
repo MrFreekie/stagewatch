@@ -2100,6 +2100,11 @@
     const tbody = h("tbody");
     const addRow = (t = {}) => {
       const sel = h("select", {}, entityOpts.map((o) => o.cloneNode(true)));
+      // A saved entity the hub does not list now (a node that has not connected yet) stays selected and
+      // says so; otherwise the select reads "" and a save would blank the limit so it never alarms.
+      if (t.entity && !entityOpts.some((o) => o.value === t.entity)) {
+        sel.append(h("option", { value: t.entity }, `${t.entity} (not connected now)`));
+      }
       sel.value = t.entity || "site.temperature";
       const label = h("input", { value: t.label || "", placeholder: "label" });
       const above = h("input", { class: "num", type: "number", step: "any", value: t.above ?? "" });

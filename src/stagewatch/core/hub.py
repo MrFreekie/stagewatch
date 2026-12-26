@@ -188,6 +188,31 @@ class Hub:
     def add_integration(self, integration: Integration) -> None:
         self.integrations[integration.manifest.domain] = integration
 
+    def _remove_half_loaded_days(self) -> None:
+        """A history-file load that was cut off (power loss, kill) leaves a half-written day under a
+        temporary name. It is hidden from the lists; this removes it in the background, in small steps."""
+        import sqlite3
+        import threading
+        from . import history_files
+        try:
+            db = sqlite3.connect(str(self.recorder.path), timeout=5.0)
+            try:
+                ids = history_files.leftover_show_ids(db)
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return
+        if not ids:
+            return
+        log.warning("Removing %d half-loaded history day(s) left by an interrupted load", len(ids))
+
+        def work() -> None:
+            try:
+                history_files.discard_leftovers(self.recorder.path, ids)
+            except Exception:  # noqa: BLE001 - tried again at the next start, or by the next load
+                log.exception("Could not remove a half-loaded history day")
+        threading.Thread(target=work, name="history-leftovers", daemon=True).start()
+
     async def start(self) -> None:
         if self.emulate:
             self._emulate_demo_day()
@@ -198,6 +223,7 @@ class Hub:
                 self.baro.seed(time.time())
             except Exception:  # noqa: BLE001 - no history just means the barometer collects afresh
                 log.exception("Could not read the pressure history for the barometer")
+        self._remove_half_loaded_days()
         self.check_schedule_markers()  # moments that passed while Stagewatch was off are recorded as missed (no marker)
         self.check_actions()  # actions already due are logged as missed: never sent late
         for integration in self.integrations.values():
