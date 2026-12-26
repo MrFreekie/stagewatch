@@ -214,6 +214,11 @@ UNCHANGED_HEARTBEAT_S = 60.0
 # in the last digit: a changed one is written at most this often. The newest value is never dropped,
 # it is written at the next chance, so nothing stays stuck on an old figure.
 SITE_MIN_INTERVAL_S = 10.0
+# A stored reading counts for the time until the next stored reading, but for no more than this long when
+# charts and trends average it: a flat stretch is one row a minute and a changing one a row a second, so
+# averaging rows would let the busy part count far too much. Beyond this a source went quiet, and the
+# time is not counted (it stays a gap, never filled in). Dense old data (a row a second) is unchanged.
+AVG_HOLD_S = 90.0
 CHECKPOINT_S = 60.0
 MAX_PENDING_ROWS = 200_000  # ~1.5 h of 35 rows/s kept in memory while the DB refuses writes
 RAW_SHOW_SLACK_S = 3600.0  # raw_states: a show is still searched this long after its recorded end
@@ -388,6 +393,52 @@ def open_recorder(path: Path) -> Recorder:
         rec = Recorder(path)
         rec.quarantined_as = aside.name
         return rec
+
+
+def _held_buckets(rows, since: float, bucket: float, until: float, hold: float = AVG_HOLD_S) -> list[list[float]]:
+    """[[ts, value], ...] per time bucket: the mean of the readings weighted by the time each one held.
+
+    ``rows`` are (ts, value) in time order, a None value meaning "not available" (it ends the hold of the
+    reading before it and counts for nothing itself). A reading holds until the next row (until ``until`` for
+    the last), but for no more than ``hold``; the time past that is a gap and is not counted. A hold that
+    crosses a bucket edge is split, so a flat minute stored as one row still counts in the busy bucket after
+    it. A bucket gets a point only if a row of its own falls in it (an outage stays a gap); its time is the
+    weighted mean of the start of each piece, so one row a second gives the plain mean of the row times."""
+    acc: dict[int, list[float]] = {}     # bucket -> [weight, weight x ts, weight x value, own rows]
+    prev_ts = prev_v = None
+
+    def add(ts: float, v: float, nxt: float) -> None:
+        end = min(nxt, ts + hold)
+        if end <= ts:
+            end = ts + 0.001
+        b = int((ts - since) // bucket)
+        a = ts
+        own = 1
+        while True:
+            edge = since + (b + 1) * bucket
+            if edge <= a:
+                b += 1
+                continue
+            e = end if end <= edge else edge
+            w = e - a
+            slot = acc.get(b)
+            if slot is None:
+                slot = acc[b] = [0.0, 0.0, 0.0, 0]
+            slot[0] += w
+            slot[1] += a * w
+            slot[2] += v * w
+            slot[3] += own
+            if e >= end:
+                return
+            a, b, own = e, b + 1, 0
+
+    for ts, v in rows:
+        if prev_ts is not None and prev_v is not None:
+            add(prev_ts, prev_v, ts)
+        prev_ts, prev_v = ts, v
+    if prev_ts is not None and prev_v is not None:
+        add(prev_ts, prev_v, max(until, prev_ts))
+    return [[s[1] / s[0], s[2] / s[0]] for _, s in sorted(acc.items()) if s[3] and s[0] > 0]
 
 
 class Recorder:
@@ -861,11 +912,10 @@ class Recorder:
             marks = ",".join("?" * len(shows))
             out: dict[str, list[list[float]]] = {}
             for entity_id in entity_ids:
-                rows = ro.execute(
-                    "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, AVG(ts), AVG(value) FROM states "
-                    f"WHERE show_id IN ({marks}) AND entity_id = ? AND ts >= ? AND ts <= ? AND value IS NOT NULL "
-                    "GROUP BY b ORDER BY b", (since, bucket, *shows, entity_id, since, until)).fetchall()
-                out[entity_id] = [[r[1], r[2]] for r in rows]
+                cur = ro.execute(
+                    f"SELECT ts, value FROM states WHERE show_id IN ({marks}) AND entity_id = ? AND ts >= ? AND ts <= ? "
+                    "ORDER BY ts, rowid", (*shows, entity_id, since, until))
+                out[entity_id] = _held_buckets(cur, since, bucket, until)
             return out
         finally:
             ro.close()
@@ -873,7 +923,9 @@ class Recorder:
     def history(self, entity_ids: list[str], since: float, until: float | None = None,
                 max_points: int = 600, show_id: int | None = None) -> dict[str, list[list[float]]]:
         """Per-entity [[ts, value], ...], averaged into at most max_points
-        time buckets so a 12-hour show still draws quickly on a tablet.
+        time buckets so a 12-hour show still draws quickly on a tablet. The mean of a bucket is weighted by the
+        time each stored reading held (``_held_buckets``), not by the number of rows, because a steady value is
+        stored once a minute and a changing one every second.
 
         Sound levels from measurement software are never averaged: each bucket gives the last
         recorded reading in it, with that reading's own time (``_last_in_buckets``)."""
@@ -886,13 +938,10 @@ class Recorder:
             if self._is_sound_level(entity_id):
                 out[entity_id] = self._last_in_buckets(entity_id, since, until, bucket, show_id)
                 continue
-            rows = self._db.execute(
-                "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, AVG(ts), AVG(value) "
-                "FROM states WHERE show_id = ? AND entity_id = ? AND ts >= ? AND ts <= ? "
-                "AND value IS NOT NULL GROUP BY b ORDER BY b",
-                (since, bucket, show_id, entity_id, since, until),
-            ).fetchall()
-            out[entity_id] = [[r[1], r[2]] for r in rows]
+            cur = self._db.execute(
+                "SELECT ts, value FROM states WHERE show_id = ? AND entity_id = ? AND ts >= ? AND ts <= ? "
+                "ORDER BY ts, rowid", (show_id, entity_id, since, until))
+            out[entity_id] = _held_buckets(cur, since, bucket, until)
         return out
 
     def _is_sound_level(self, entity_id: str) -> bool:
@@ -925,12 +974,10 @@ class Recorder:
         for show in self.shows():
             if show["started"] > until or (show["ended"] is not None and show["ended"] < since):
                 continue
-            rows = self._db.execute(
-                "SELECT AVG(ts), AVG(value) FROM states WHERE show_id = ? AND entity_id = ? "
-                "AND ts >= ? AND ts <= ? AND value IS NOT NULL "
-                "GROUP BY CAST(ts / ? AS INTEGER) ORDER BY 1",
-                (show["id"], entity_id, since, until, bucket_s)).fetchall()
-            out += [(r[0], r[1]) for r in rows]
+            cur = self._db.execute(
+                "SELECT ts, value FROM states WHERE show_id = ? AND entity_id = ? AND ts >= ? AND ts <= ? "
+                "ORDER BY ts, rowid", (show["id"], entity_id, since, until))
+            out += [(t, v) for t, v in _held_buckets(cur, 0.0, bucket_s, until)]
         out.sort()
         return out
 

@@ -68,6 +68,7 @@ class Demand:
 
     def __init__(self, window_s: float, gap_s: float) -> None:
         self.window_s, self.gap_s = float(window_s), float(gap_s)
+        self.replay_gap_s: float | None = None    # wider gap limit while a rebuild replays thinned rows (replay.py)
         self.first_ts: float | None = None
         self.last_ts: float | None = None
         self.last_v = 0.0
@@ -89,7 +90,7 @@ class Demand:
         if self.last_ts is not None:
             if ts <= self.last_ts:
                 return
-            if ts - self.last_ts > self.gap_s:
+            if ts - self.last_ts > max(self.gap_s, self.replay_gap_s or 0.0):
                 self.gaps.append((self.last_ts, ts))
                 self.had_gap = True
             else:

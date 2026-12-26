@@ -325,24 +325,43 @@ def summarise(rows: Iterable[tuple[float, float | None]], start: float, end: flo
             finish(*warmup.pop(0))
         finish(t, v, nxt)
 
+    carry: tuple[float, float | None] | None = None   # the last reading before ``start``, if one was supplied
+    seeded = False
+
+    def seed() -> None:
+        """A reading from before the range that is still holding at its start counts from the start (the
+        recorder stores a steady reading once a minute, so a short range may hold no row of its own)."""
+        nonlocal prev, seen_any, seeded
+        if prev is None and carry is not None and start - carry[0] <= hold:
+            prev, seen_any, seeded = (start, carry[1]), True, True
+
     for t, v in rows:
-        if t < start or t > end:
+        if t < start:
+            carry = (t, v)
+            continue
+        if t > end:
             continue
         if budget is not None:
             budget.tick()
+        seed()
         if prev is None:
             if t - start > hold:
                 gaps.append((start, t))
         else:
-            dt = t - prev[0]
-            if dt > 0:
-                recent.append(dt)
-            key = round(dt, 3)
-            dts[key] = dts.get(key, 0) + 1
-            ndt += 1
+            if seeded:
+                seeded = False       # the carried reading's spacing to the first row is not the sensor's
+            else:
+                dt = t - prev[0]
+                if dt > 0:
+                    recent.append(dt)
+                key = round(dt, 3)
+                dts[key] = dts.get(key, 0) + 1
+                ndt += 1
             segment(prev[0], prev[1], t)
         seen_any = True
         prev = (t, v)
+    if not seen_any:
+        seed()
     if not seen_any:
         st.gaps = [(start, end)]
         return st
@@ -423,8 +442,16 @@ def counter_delta(rows: list[tuple[float, float | None]], start: float, end: flo
 
 
 def iter_rows(conn: sqlite3.Connection, show_id: int, entity_id: str, start: float, end: float,
-              budget: Budget | None = None) -> Iterator[tuple[float, float | None]]:
-    """The readings of one entity in time order, one at a time (a cursor, never a list)."""
+              budget: Budget | None = None, lead_in: float = 0.0) -> Iterator[tuple[float, float | None]]:
+    """The readings of one entity in time order, one at a time (a cursor, never a list).  With ``lead_in``
+    (seconds) the last reading before ``start`` and at most that old comes first: it is still holding at the
+    start of the range, and the recorder may have stored no row of its own inside a short range."""
+    if lead_in > 0:
+        first = conn.execute("SELECT ts, value FROM states WHERE show_id = ? AND entity_id = ? "
+                             "AND ts < ? AND ts >= ? ORDER BY ts DESC LIMIT 1",
+                             (show_id, entity_id, start, start - lead_in)).fetchone()
+        if first is not None:
+            yield first
     cur = conn.execute("SELECT ts, value FROM states WHERE show_id = ? AND entity_id = ? "
                        "AND ts >= ? AND ts <= ? ORDER BY ts", (show_id, entity_id, start, end))
     try:

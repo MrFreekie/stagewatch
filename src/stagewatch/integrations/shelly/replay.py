@@ -15,7 +15,16 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
+from ...core.recorder import UNCHANGED_HEARTBEAT_S
+
 log = logging.getLogger(__name__)
+
+# The recorder stores an unchanged reading only once a minute, so rows replayed from the history are up to
+# about UNCHANGED_HEARTBEAT_S apart while the meter was read every few seconds. Replayed rows are therefore
+# joined across a silence of up to this long (a heartbeat and a half) instead of the live gap limit, which would
+# turn every steady stretch into a run of false "not reading" gaps. The cost: a real silence shorter than this
+# is not marked as a gap in the rebuilt figures (a steady reading and a short outage are not told apart on disk).
+REPLAY_GAP_S = UNCHANGED_HEARTBEAT_S * 1.5
 
 SYNC_ROWS = 300          # at most this many recorded readings are replayed on the event loop
 MAX_HELD = 20_000        # readings held while a rebuild runs (far more than a rebuild ever takes to finish)
@@ -31,6 +40,9 @@ class Rebuild:
         self._held: list[tuple[float, float]] = []
         self._fut = None
         self._done = False
+        self._wide = hasattr(target, "replay_gap_s")
+        if self._wide:
+            target.replay_gap_s = REPLAY_GAP_S      # until the first live reading has been joined to the replay
         try:
             since = since()
             if recorder.count_raw_states(entity_id, since, until, SYNC_ROWS + 1) <= SYNC_ROWS:
@@ -62,14 +74,24 @@ class Rebuild:
             if last is None or ts > last:
                 self.target.feed(v, ts)
                 last = ts
+        if self._held:
+            self._narrow()
         self._held = []
         self._done = True
         return True
+
+    def _narrow(self) -> None:
+        """Back to the live gap limit (the last replayed row is up to a heartbeat old, so the first live
+        reading is still joined to it with the wide limit)."""
+        if self._wide:
+            self.target.replay_gap_s = None
+            self._wide = False
 
     def feed(self, value: float, ts: float) -> None:
         """A live reading: straight to the target once the rebuild is done, else held."""
         if self.ready:
             self.target.feed(value, ts)
+            self._narrow()
         elif len(self._held) < MAX_HELD:
             self._held.append((value, ts))
         elif len(self._held) == MAX_HELD:
