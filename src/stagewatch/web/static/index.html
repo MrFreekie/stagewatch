@@ -33,7 +33,7 @@
   const KEY = "stagewatch.theme", btn = document.getElementById("theme-toggle");
   const isDay = () => {
     const t = document.documentElement.getAttribute("data-theme");
-    return t ? t === "light" : !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+    return t === "light";   // no choice = dark
   };
   const apply = (pick) => {
     if (pick === "day" || pick === "night") document.documentElement.setAttribute("data-theme", pick === "day" ? "light" : "dark");

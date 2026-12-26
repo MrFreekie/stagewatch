@@ -16,8 +16,9 @@ From left to right it shows:
   `FOH · Summer Festival · Day 2`.
 - **Messages bell.** How many messages there are, and how serious the worst one is.
 - **Status button.** **Online**, **Offline** or **Error** for this screen.
-- **Day / Night button.** Switches between a light and a dark look. Until you tap it, the screen
-  follows the tablet's own setting. Each screen remembers its choice.
+- **Day / Night button.** Switches between a light and a dark look. Screens are dark unless the
+  dashboard's **Screen look** says otherwise (Admin, User dashboards, Edit cards). Your tap wins over that
+  setting, and this browser remembers it.
 - **Alarm sound button.** Says **Alarm sound: On** or **Alarm sound: Off**.
 - **Clock.** The time at the show site, 24-hour, with seconds. It is the same on every screen,
   even if a tablet's own clock is wrong.

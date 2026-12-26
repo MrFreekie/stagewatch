@@ -15,6 +15,10 @@ them into a dated release section and tags the commit.
 
 ## [Unreleased]
 
+### Changed
+
+- **Screens are dark by default.** Dashboards, Admin and the other pages used to switch to the light look whenever the tablet, TV or PC reported "light" (or no preference), so a wall screen could glow near-white in a dark venue. They now stay dark unless someone chooses otherwise. Each dashboard has a new **Screen look** setting under Admin, User dashboards, Edit cards: **Dark** (the default), **Light**, or **Match the device** (the old behaviour). The Day / Night button on a screen still works and a tap is remembered by that browser, and it wins over the dashboard's setting. The Edit cards preview always shows the saved setting. Existing dashboards become dark; set **Match the device** to keep the old behaviour. The setting is saved as `theme` on each dashboard (additive; an older build ignores it and follows the device again). Checked in headless Chromium only, not on a real wall screen or in a real dark venue.
+
 ### Added
 
 - **History files card (Admin, Show day).** Lists every recorded day with a rough size, shows the free space on the disk that holds the history (and a guess of how many more days fit), and downloads the days you tick, one day or a group (up to 62), as a single `.sqlite3` file: a backup of the history you keep somewhere else. The same card loads such a file back in: it is checked first, shows what is new, and only adds days not already here (so loading twice changes nothing). A loaded file is treated as untrusted: only readings, markers, alarms, running order and device log lines are taken, text is cleaned and capped, impossible values and files with triggers or views are refused, and settings, PINs, OSC actions and add-ons are never read from it. Nothing is deleted. Downloads and loads are refused when there is not enough free space. Not yet tried on a real show PC or a Raspberry Pi, and not timed on a full day of real readings. See [History files](docs/admin/history-files.md).

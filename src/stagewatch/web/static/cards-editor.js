@@ -219,6 +219,10 @@
     const stage = h("input", { class: "touch", value: d.stage || "", maxlength: 40, list: "stage-list", placeholder: "e.g. Main stage", autocomplete: "off" });
     const clockStyle = h("select", { class: "touch" }, h("option", { value: "digits" }, "Plain digits"), h("option", { value: "ring" }, "LED ring"), h("option", { value: "segments" }, "7-segment digits"));
     clockStyle.value = ["ring", "segments"].indexOf(d.clock_style) >= 0 ? d.clock_style : "digits";
+    // The screen's look: dark by default (dark venues); this browser's own Day / Night button still wins on that screen.
+    const theme = h("select", { class: "touch", "aria-label": "Screen look", onchange: () => onChange() },
+      h("option", { value: "dark" }, "Dark (recommended)"), h("option", { value: "light" }, "Light"), h("option", { value: "device" }, "Match the device"));
+    theme.value = ["light", "device"].indexOf(d.theme) >= 0 ? d.theme : "dark";
     // Site readings card: which tiles show, in order. No choice saved = the default five (tiles: []).
     const TILE_INFO = { temperature: "Temperature", humidity: "Humidity", pressure: "Pressure", speed_of_sound: "Speed of sound", dew_point: "Dew point", highs_lows: "Today's lows and highs" };
     const tileAll = (admin.cards && admin.cards.site_tiles) || Object.keys(TILE_INFO);
@@ -251,11 +255,12 @@
       countEl,
       h("div", { class: "row", style: "margin-top:10px" }, addBtn),
       h("div", { class: "row", style: "margin-top:10px" },
-        field("Stage", stage)),
+        field("Stage", stage), field("Screen look", theme)),
+      h("p", { class: "muted hint" }, "Screen look: dark is easiest on the eyes in a dark venue and is the default. Light is for a bright room. Match the device follows the screen's own light or dark setting, which on many tablets and TVs is light. Day / Night on the screen itself still changes it for that browser."),
       h("p", { class: "muted hint" }, "Stage: which stage this screen follows, for cards that show one stage (like the schedule). Leave it empty to show every stage. The Wall Clock look (beside the Wall Clock card) is how that card is drawn on this screen. The ring and 7-segment looks are always red on black. Half-size cards sit side by side with another half-size card on tablets and wall screens. On a phone every card is full width."));
     return {
       el,
-      read: () => ({ cards: items.filter((it) => it.on).map((it) => it.id), stage: val(stage), clock_style: clockStyle.value, show_dew_point: dewOn(), tiles: tilesRead(), show_contact_phones: ctPhones.checked, contacts_area: val(ctArea), card_sizes: Object.fromEntries(Object.entries(sizes).filter(([id, v]) => v === "half" && halfOk.indexOf(SW.cardBase(id)) >= 0)), globcon: editorFor("globcon_meters").read(), globcon_more: Object.fromEntries(items.filter((it) => it.on && it.id.indexOf("#") > 0).map((it) => [it.id, editorFor(it.id).read()])) }),
+      read: () => ({ cards: items.filter((it) => it.on).map((it) => it.id), stage: val(stage), clock_style: clockStyle.value, theme: theme.value, show_dew_point: dewOn(), tiles: tilesRead(), show_contact_phones: ctPhones.checked, contacts_area: val(ctArea), card_sizes: Object.fromEntries(Object.entries(sizes).filter(([id, v]) => v === "half" && halfOk.indexOf(SW.cardBase(id)) >= 0)), globcon: editorFor("globcon_meters").read(), globcon_more: Object.fromEntries(items.filter((it) => it.on && it.id.indexOf("#") > 0).map((it) => [it.id, editorFor(it.id).read()])) }),
       setDefaults: (layout) => fill((admin.cards && admin.cards.defaults[layout]) || []),
       count: () => items.filter((it) => it.on).length,
       max: MAX,
