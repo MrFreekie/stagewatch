@@ -34,6 +34,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from .config import ActionArg, ActionMessage
+from .dnscache import Resolver
 
 log = logging.getLogger(__name__)
 
@@ -244,13 +245,15 @@ class SendError(Exception):
 class UdpSender:
     """python-osc over UDP, broadcast off. Names are resolved and checked before each send."""
 
+    def __init__(self) -> None:
+        self.resolver = Resolver()
+
     def send(self, host: str, port: int, address: str, args: list) -> None:
         from pythonosc.osc_message_builder import OscMessageBuilder
         try:
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
-        except OSError:
+            family, addr = self.resolver.resolve(host, port)    # never holds the event loop for long
+        except (OSError, ValueError):
             raise SendError("Could not find that target on the network") from None
-        family, _, _, _, addr = infos[0]
         if not ip_allowed(ipaddress.ip_address(addr[0])):
             raise SendError("The target's address is not a local network address")
         b = OscMessageBuilder(address=address)
