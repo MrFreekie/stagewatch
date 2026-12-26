@@ -460,6 +460,7 @@ class Recorder:
         self._pending: list[tuple[int, float, str, float | None]] = []
         self._last_written: dict[tuple[int, str], tuple[float, float | None]] = {}   # (show, entity) -> (ts, value)
         self._dropped = 0
+        self._save_failed_since: float | None = None   # wall time of the first failed save in the current run of failures
         self.run_id: int | None = None
         self._last_heartbeat = 0.0
         self._last_checkpoint = time.monotonic()
@@ -838,6 +839,8 @@ class Recorder:
                     self._db.rollback()
                 except sqlite3.Error:
                     pass
+                if self._save_failed_since is None:
+                    self._save_failed_since = now
                 if not isinstance(e, sqlite3.OperationalError):
                     # Not a busy/locked/disk condition that may pass: retrying the same batch would
                     # block all later history, so drop it (logged without values).
@@ -853,10 +856,16 @@ class Recorder:
                 log.error("Could not save readings (%s); keeping %d to retry%s", type(e).__name__,
                           len(self._pending), f", {self._dropped} oldest dropped so far" if over > 0 else "")
                 return
+            self._save_failed_since = None      # a commit went through: saving works
             if heartbeat:
                 self._last_heartbeat = now
         if time.monotonic() - self._last_checkpoint >= CHECKPOINT_S:
             self.checkpoint()
+
+    def save_failing_for(self, now: float | None = None) -> float:
+        """Seconds the history has been failing to save (0 while it saves). Whatever the free space is."""
+        since = self._save_failed_since
+        return 0.0 if since is None else max(0.0, (time.time() if now is None else now) - since)
 
     def checkpoint(self) -> None:
         """Sync the history to disk (a WAL checkpoint), so a power cut loses at most about a minute."""
@@ -1251,11 +1260,11 @@ class Recorder:
         return [dict(zip(keys, r)) for r in rows]
 
     # ------------------------------------------------------------------ alarms
-    def log_alarm(self, alarm_id: str, event: str, level: int, message: str) -> None:
+    def log_alarm(self, alarm_id: str, event: str, level: int, message: str, ts: float | None = None) -> None:
         self._db.execute(
             "INSERT INTO alarm_log (show_id, ts, alarm_id, event, level, message) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (self.show_id, time.time(), alarm_id, event, level, message))
+            (self.show_id, time.time() if ts is None else ts, alarm_id, event, level, message))
         self._db.commit()
 
     def alarm_log(self, limit: int = 200) -> list[dict]:

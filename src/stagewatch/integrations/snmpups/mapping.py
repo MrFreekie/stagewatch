@@ -5,7 +5,7 @@ number, a community string or a key.
 
 from __future__ import annotations
 
-from .parse import UpsReading
+from .parse import UNCERTAIN_OUTPUT, UpsReading
 
 LEVEL_NONE, LEVEL_ADVISORY, LEVEL_ALERT = 0, 1, 2
 LOW_BATTERY_PCT = 30
@@ -32,8 +32,11 @@ def conditions(r: UpsReading) -> dict[str, tuple[int, str]]:
         out["battery_status"] = (LEVEL_ALERT, f"battery {r.get('battery_status')}")
     if r.get("replace_battery") == "replace":
         out["replace"] = (LEVEL_ADVISORY, "battery needs replacing")
-    if r.get("output_status") in ("bypass", "off"):
-        out["output"] = (LEVEL_ADVISORY, f"output {r.get('output_status')}")
+    out_status = r.get("output_status")
+    if out_status is None:
+        out["output"] = (LEVEL_ADVISORY, "output state not reported")
+    elif out_status in ("bypass", "off") or out_status in UNCERTAIN_OUTPUT or out_status.startswith("unknown"):
+        out["output"] = (LEVEL_ADVISORY, f"output {out_status}")
     if r.get("test_result") in ("failed", "warning"):
         out["test"] = (LEVEL_ADVISORY, f"last self-test {r.get('test_result')}")
     return out
