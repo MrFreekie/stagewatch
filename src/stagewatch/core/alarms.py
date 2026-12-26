@@ -4,6 +4,8 @@ Levels: 1 = advisory, 2 = alert, 3 = stop. An alarm raises once its
 condition has held for hold_s, clears only after the value moves back past
 the threshold by the hysteresis margin, and stays latched as "sounding"
 until acknowledged. Ack silences; it never clears an active condition.
+An alert or stop that clears by itself before anyone acknowledged it stays listed, marked
+"cleared", until it is acknowledged, so nobody who looked away misses that it happened.
 A stale input neither raises nor clears -- device loss is reported by its
 own status alarm instead.
 """
@@ -17,6 +19,7 @@ from typing import Callable
 from .config import Threshold
 
 LEVEL_NAMES = {1: "advisory", 2: "alert", 3: "stop"}
+LOUD_LEVEL = 2  # an alert or a stop always sounds and can be acknowledged, whatever the source asked for
 
 
 @dataclass
@@ -26,19 +29,29 @@ class ActiveAlarm:
     message: str
     since: float
     acked: bool = False
-    silent: bool = False  # on-screen notice only: never sounds, never counts toward max_level
+    silent: bool = False  # on-screen notice only: never sounds, never counts toward max_level. Level 2 and 3 are never silent.
+    quiet: bool = False   # what the source asked for; the level decides whether it is honoured
+    cleared_at: float = 0.0  # a loud alarm whose condition went away before it was acknowledged (0 = still on)
     changed: float = 0.0   # when the alarm was raised or its condition last changed (the notice timers)
     acked_at: float = 0.0  # when it was acknowledged (0 = not)
     status: str = ""       # the device status behind it (missing, fault ...); only a change of it restarts the timers
     side: str = ""         # a threshold alarm: "above" or "below", the limit it is beyond now
 
     def __post_init__(self) -> None:
+        self.quiet = self.quiet or self.silent
+        self.silent = self.quiet and self.level < LOUD_LEVEL
         if not self.changed:
             self.changed = self.since
 
+    @property
+    def latched(self) -> bool:
+        """Cleared by itself, still listed because nobody acknowledged it."""
+        return self.cleared_at > 0
+
     def to_dict(self) -> dict:
         return {"id": self.id, "level": self.level, "level_name": LEVEL_NAMES.get(self.level, ""),
-                "message": self.message, "since": self.since, "acked": self.acked, "silent": self.silent}
+                "message": self.message, "since": self.since, "acked": self.acked, "silent": self.silent,
+                "cleared_at": self.cleared_at or None}
 
 
 @dataclass
@@ -118,9 +131,13 @@ class AlarmEngine:
                 else:
                     self._pending_since.pop(alarm_id, None)
             else:
-                if self._cleared(t, value, active.side):
-                    del self.active[alarm_id]
-                    changes.append(AlarmChange(active, "clear"))
+                if active.latched:
+                    if self._tripped(t, value):   # it came back before anyone acknowledged it: raise it again
+                        self._reraise(active, _describe(t, value), t.level, now)
+                        active.side = self._side(t, value)
+                        changes.append(AlarmChange(active, "raise"))
+                elif self._cleared(t, value, active.side):
+                    changes.append(self._clear(alarm_id, active, now))
                 else:
                     active.message = _describe(t, value)
                     active.side = self._side(t, value) or active.side
@@ -130,18 +147,41 @@ class AlarmEngine:
             self._pending_since.pop(alarm_id, None)
         return changes
 
+    def _clear(self, alarm_id: str, alarm: ActiveAlarm, now: float) -> AlarmChange:
+        """The condition has gone. A loud alarm nobody acknowledged stays listed as cleared until it is."""
+        if not alarm.silent and not alarm.acked and alarm.level >= LOUD_LEVEL:
+            alarm.cleared_at = now
+        else:
+            del self.active[alarm_id]
+        return AlarmChange(alarm, "clear")
+
+    @staticmethod
+    def _reraise(alarm: ActiveAlarm, message: str, level: int, now: float) -> None:
+        alarm.cleared_at, alarm.acked, alarm.acked_at = 0.0, False, 0.0
+        alarm.message, alarm.level, alarm.since, alarm.changed = message, level, now, now
+        alarm.silent = alarm.quiet and level < LOUD_LEVEL
+
     def set_condition(self, alarm_id: str, active: bool, level: int, message: str,
-                      now: float, silent: bool = False, status: str = "") -> AlarmChange | None:
+                      now: float, silent: bool = False, status: str = "", latch: bool = True) -> AlarmChange | None:
         """Raise/clear a non-threshold alarm (e.g. device missing). A live alarm whose text or
-        level changes returns a "change" so open screens and the log hear about it."""
+        level changes returns a "change" so open screens and the log hear about it. ``latch=False`` on a clear
+        drops the alarm outright (its source is being removed), even if it was never acknowledged."""
         current = self.active.get(alarm_id)
         if active and current is None:
             alarm = ActiveAlarm(alarm_id, level, message, now, silent=silent, status=status)
             self.active[alarm_id] = alarm
             return AlarmChange(alarm, "raise")
         if not active and current is not None:
-            del self.active[alarm_id]
-            return AlarmChange(current, "clear")
+            if current.latched and latch:
+                return None
+            if not latch:
+                del self.active[alarm_id]
+                return AlarmChange(current, "clear")
+            return self._clear(alarm_id, current, now)
+        if active and current is not None and current.latched:
+            self._reraise(current, message, level, now)
+            current.status = status
+            return AlarmChange(current, "raise")
         if active and current is not None and (current.message != message or current.level != level):
             # The line always follows the new text. The notice timers restart only when the status
             # (missing -> fault) or the level changes, so a flapping reason ("Timed out" / "Can't
@@ -149,6 +189,7 @@ class AlarmEngine:
             rose = level > current.level
             restart = rose or level != current.level or status != current.status
             current.message, current.level, current.status = message, level, status
+            current.silent = current.quiet and level < LOUD_LEVEL
             if rose:
                 current.acked, current.acked_at = False, 0.0
             if restart:
@@ -163,15 +204,22 @@ class AlarmEngine:
         for a in acked:
             a.acked = True
             a.acked_at = time.time() if now is None else now
+            if a.latched:   # its condition is already gone: acknowledging is what lets it leave the list
+                del self.active[a.id]
         return acked
 
     @property
     def sounding(self) -> bool:
+        return any(not a.acked and not a.silent and not a.latched for a in self.active.values())
+
+    @property
+    def unacked(self) -> bool:
+        """Something loud is waiting to be acknowledged, sounding or already cleared."""
         return any(not a.acked and not a.silent for a in self.active.values())
 
     @property
     def max_level(self) -> int:
-        return max((a.level for a in self.active.values() if not a.silent), default=0)
+        return max((a.level for a in self.active.values() if not a.silent and not a.latched), default=0)
 
     def to_list(self) -> list[dict]:
         return [a.to_dict() for a in sorted(self.active.values(),

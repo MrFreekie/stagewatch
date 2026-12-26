@@ -76,11 +76,16 @@ async def test_simulated_ups_goes_on_battery_and_recovers(hub):
         await tk.step(10, 25)                                  # t = 250 s: the simulated power cut began at 240 s
         await until(lambda: any("on battery" in t for t in labels(hub)))
         assert hub.devices[DEV].status == Status.COMPROMISED and "snmpups:rack_ups:battery" in alarm_ids(hub)
-        assert all(a.silent for a in hub.alarms.active.values() if a.id.startswith("snmpups:"))
+        assert all(not a.silent for a in hub.alarms.active.values() if a.id.startswith("snmpups:"))   # on battery is an alert: it sounds
+        assert hub.alarms.sounding
         await tk.step(10, 13)                                  # t = 380 s: mains is back
         await until(lambda: any("back on mains" in t for t in labels(hub)))
-        assert hub.devices[DEV].status == Status.OK and alarm_ids(hub) == set()
-        assert len([t for t in labels(hub) if "on battery" in t]) == 1                   # marked once
+        assert hub.devices[DEV].status == Status.OK
+        assert alarm_ids(hub) == {"snmpups:rack_ups:battery"}                            # cleared, still waiting for an acknowledge
+        assert hub.alarms.active["snmpups:rack_ups:battery"].cleared_at and not hub.alarms.sounding
+        assert hub.ack_alarms("test") == 1 and alarm_ids(hub) == set()
+        assert len([t for t in labels(hub) if "on battery" in t and not t.startswith("ALARM")]) == 1   # marked once
+        assert any(t.startswith("ALARM:") and "on battery" in t for t in labels(hub))      # and, as an alert, an alarm marker
     finally:
         await integ.stop()
 

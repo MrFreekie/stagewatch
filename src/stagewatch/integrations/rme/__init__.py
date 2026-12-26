@@ -284,7 +284,7 @@ class RmeIntegration(Integration):
     async def _drop(self, uid: str) -> None:
         unit = self._units.pop(uid)
         await self._stop_source(unit)
-        self._clear_alarms(unit)
+        self._clear_alarms(unit, latch=False)         # gone for good: no cleared line is left waiting for an acknowledge
         self.hub.remove_device(unit.device_id)        # its history stays
 
     # --------------------------------------------------------------- hub side
@@ -328,10 +328,10 @@ class RmeIntegration(Integration):
                 self.hub.update_state(f"{unit.device_id}.{suffix}", value)
                 unit.pushed[suffix] = (value, now)
 
-    def _clear_alarms(self, unit: _Unit) -> None:
-        self._set_alarms(unit, {}, force=True)
+    def _clear_alarms(self, unit: _Unit, latch: bool = True) -> None:
+        self._set_alarms(unit, {}, force=True, latch=latch)
 
-    def _set_alarms(self, unit: _Unit, wanted: dict, force: bool = False) -> None:
+    def _set_alarms(self, unit: _Unit, wanted: dict, force: bool = False, latch: bool = True) -> None:
         """Make the unit's alarm conditions match ``wanted``. Each condition changes at most once in
         ALARM_GAP_S (a flapping lock or a hostile unit cannot cost a database write and a broadcast per
         frame); a change held back is applied by ``tick`` with whatever is wanted by then."""
@@ -348,7 +348,7 @@ class RmeIntegration(Integration):
             if not force and last is not None and clock - last < ALARM_GAP_S:
                 continue
             if want is None:
-                change = self.hub.alarms.set_condition(f"rme:{unit.cfg.id}:{key}", False, 0, "", now)
+                change = self.hub.alarms.set_condition(f"rme:{unit.cfg.id}:{key}", False, 0, "", now, latch=latch)
                 unit.alarm_applied.pop(key, None)
             else:
                 change = self.hub.alarms.set_condition(f"rme:{unit.cfg.id}:{key}", True, want[0], want[1], now, silent=True)

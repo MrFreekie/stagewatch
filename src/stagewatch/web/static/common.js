@@ -127,7 +127,7 @@ SW.messageSummary = function (alarms, elapsedS, sounding) {
   const items = [];
   const add = (a, older) => {
     const sev = a.silent ? "info" : (a.acked ? "warning" : "alarm");
-    items.push({ id: a.id, sev: sev, text: a.message, since: a.since, older: older });
+    items.push({ id: a.id, sev: sev, text: a.message + (a.cleared_at ? ` (cleared ${SW.fmtTime(a.cleared_at)}, not acknowledged)` : ""), since: a.since, older: older });
   };
   split.shown.forEach((a) => add(a, false));
   split.older.forEach((a) => add(a, true));

@@ -461,9 +461,10 @@ class ShellyIntegration(Integration):
         m.rebuilds.pop(r.object_id, None)
         entity.day = fig.to_dict()
 
-    def _set_notice(self, key: str, on: bool, level: int, text: str) -> None:
-        """A quiet on-screen notice (never sounds) for a load or voltage warning."""
-        change = self.hub.alarms.set_condition(f"power:{key}", on, level, text, time.time(), silent=True)
+    def _set_notice(self, key: str, on: bool, level: int, text: str, latch: bool = True) -> None:
+        """An on-screen line for a load or voltage warning. A level 1 line is a quiet notice; a level 2 line
+        (outside the UK limits) sounds and can be acknowledged, as the alarm engine decides."""
+        change = self.hub.alarms.set_condition(f"power:{key}", on, level, text, time.time(), silent=True, latch=latch)
         if change:
             self.hub._alarm_changed([change])
 
@@ -765,8 +766,8 @@ class ShellyIntegration(Integration):
             if cfg is None:
                 raise LookupError
             self.hub.config.thresholds = [t for t in self.hub.config.thresholds if not _made_for(t, cfg.id)]
-            self._set_notice(cfg.id + ".volts", False, 0, "")
-            self._set_notice(cfg.id + ".freq", False, 0, "")
+            self._set_notice(cfg.id + ".volts", False, 0, "", latch=False)
+            self._set_notice(cfg.id + ".freq", False, 0, "", latch=False)
             self._transport.remove(cfg.mac)
             self.push.rx.forget(cfg.mac)
             self._meters.pop(cfg.mac, None)

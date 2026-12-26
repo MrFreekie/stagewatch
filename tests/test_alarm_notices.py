@@ -275,7 +275,7 @@ def test_the_list_sent_after_an_ack_carries_the_timers(hub, clock):
 def test_public_alarm_field_set_is_exact(hub):
     hub.set_device_status("n1", Status.MISSING, st.TIMED_OUT)
     assert set(hub.snapshot()["alarms"][0]) == {
-        "id", "level", "level_name", "message", "since", "acked", "silent", "old", "hide_in", "fold_in"}
+        "id", "level", "level_name", "message", "since", "acked", "silent", "cleared_at", "old", "hide_in", "fold_in"}
 
 
 def test_websocket_snapshot_carries_the_timers(tmp_path, clock):

@@ -2958,13 +2958,14 @@
     const out = [], open = {};
     log.slice().reverse().forEach((a) => {
       const msg = String(a.message || "").replace(/ \(silent\)$/, "");
+      if (String(a.event).indexOf("ack") === 0 && !open[a.alarm_id]) return;   // acknowledging one that had already cleared
       if (a.event === "raise" || !open[a.alarm_id]) {
         const g = { id: a.alarm_id, level: a.level, message: msg, raised: a.event === "raise" ? a.ts : null, first: a.ts, cleared: null, acked: null };
         out.push(g); open[a.alarm_id] = g;
       }
       const g = open[a.alarm_id];
       if (a.event === "clear") { g.cleared = a.ts; delete open[a.alarm_id]; }
-      else if (a.event === "ack") g.acked = a.ts;
+      else if (String(a.event).indexOf("ack") === 0) g.acked = a.ts;
     });
     return out.reverse();
   }
