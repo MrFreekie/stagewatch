@@ -134,6 +134,14 @@ class Hub:
         self.bus.subscribe("device", lambda _topic, device: self._device_meta(device))
         self._register_site_device()
         self.check_disk(force=True)
+        if self.recorder.check_skipped:
+            change = self.alarms.set_condition(
+                "hub:history_not_checked", True, DEVICE_OFFLINE_LEVEL,
+                "The history file was not checked at start-up because it is very large and the last run did "
+                "not stop cleanly. If charts or reports look wrong, back up the data folder and ask for help",
+                time.time(), silent=True)
+            if change:
+                self._alarm_changed([change])
         if self.recorder.quarantined_as:
             # Say so where the crew will see it: the log, the timeline, the show report and a notice.
             text = ("The history database was damaged, so it was set aside as "
@@ -887,11 +895,12 @@ class Hub:
         cfg = self.config.alarms
         return self.alarms.notice_list(time.time(), cfg.hide_acked_min * 60, cfg.fold_old_min * 60)
 
-    def ack_alarms(self, source: str) -> int:
-        """Acknowledge every sounding alarm. The marker each one added when it raised is hidden
+    def ack_alarms(self, source: str, only: list[tuple[str, float]] | None = None) -> int:
+        """Acknowledge the sounding alarms (``only``: just the ones the screen showed, as (id, since)
+        pairs; an alarm raised after it last drew stays sounding). The marker each one added when it raised is hidden
         (it stays in the history and reports); silent alarms are never acknowledged here and
         add no markers."""
-        acked = self.alarms.ack_all(time.time())
+        acked = self.alarms.ack_all(time.time(), only)
         try:
             for a in acked:
                 try:   # a full disk or a locked database must not leave the screens sounding

@@ -204,7 +204,7 @@ def test_renderer_skips_cards_from_a_newer_release():
 def test_dashboard_js_gates_work_on_assigned_cards():
     js = (STATIC / "dashboard.js").read_text(encoding="utf-8")
     assert 'if (has("chart")) loadHistory();' in js            # no history fetch without the chart
-    assert 'if (has("sensors")) renderSensors();' in js        # no sensor table work without the card
+    assert 'if (has("sensors")) safely("sensors", renderSensors);' in js        # no sensor table work without the card
     assert 'layout !== "wall"' not in js and "layout === \"wall\" &&" in js  # wall only hides the sound button
     assert "innerHTML" not in js
 

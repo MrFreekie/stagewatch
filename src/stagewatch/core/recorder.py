@@ -354,6 +354,12 @@ def _is_damage(exc: sqlite3.DatabaseError) -> bool:
     return "malformed" in text or "not a database" in text
 
 
+# The start-up check runs before the server answers, and the launcher restarts a server that has not
+# answered after about four minutes.  A history too big to check in this time is opened without it.
+QUICK_CHECK_BUDGET_S = 45.0
+QUICK_CHECK_STEP = 1000     # SQLite virtual machine steps between looks at the clock
+
+
 def open_recorder(path: Path) -> Recorder:
     """Open the history database; if the file itself is damaged, set it aside and start a new one.
 
@@ -369,8 +375,13 @@ def open_recorder(path: Path) -> Recorder:
         # power cut or a kill, so the (slower on a big file) quick check is made when the last run
         # did not stop cleanly.
         if rec.last_run_unclean():
-            problem = rec.quick_check()
-            if problem:
+            problem = rec.quick_check(QUICK_CHECK_BUDGET_S)
+            if problem is None:
+                rec.check_skipped = True
+                log.warning("The history file was not checked at start-up: the last run did not stop "
+                            "cleanly and the file is too big to check within %.0f s. Stagewatch carried on "
+                            "without the check.", QUICK_CHECK_BUDGET_S)
+            elif problem:
                 rec.close()
                 raise _Damaged(problem)
         return rec
@@ -443,6 +454,7 @@ def _held_buckets(rows, since: float, bucket: float, until: float, hold: float =
 
 class Recorder:
     quarantined_as: str | None = None   # set by open_recorder when a damaged database was set aside
+    check_skipped = False               # set by open_recorder when the start-up check ran out of time
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -474,9 +486,21 @@ class Recorder:
         row = self._db.execute("SELECT stopped FROM hub_runs ORDER BY id DESC LIMIT 1").fetchone()
         return row is not None and row[0] is None
 
-    def quick_check(self) -> str:
-        """"" if SQLite's quick check passes, else a short description (no data values)."""
-        rows = self._db.execute("PRAGMA quick_check(3)").fetchall()
+    def quick_check(self, budget_s: float | None = None) -> str | None:
+        """"" if SQLite's quick check passes, else a short description (no data values).  With a
+        ``budget_s`` the check is abandoned when it runs over and ``None`` comes back (not checked)."""
+        if budget_s is not None:
+            deadline = time.monotonic() + budget_s
+            self._db.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, QUICK_CHECK_STEP)
+        try:
+            rows = self._db.execute("PRAGMA quick_check(3)").fetchall()
+        except sqlite3.OperationalError as exc:
+            if budget_s is not None and "interrupted" in str(exc).lower():
+                return None
+            raise
+        finally:
+            if budget_s is not None:
+                self._db.set_progress_handler(None, 0)
         if len(rows) == 1 and rows[0][0] == "ok":
             return ""
         return f"quick_check reported {len(rows)} problem(s)"
