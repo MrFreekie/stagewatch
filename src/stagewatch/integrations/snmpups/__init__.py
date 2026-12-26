@@ -241,7 +241,11 @@ class SnmpUpsIntegration(Integration):
                     log.exception("UPS poll failed")
                     self._on_failure(unit, "Could not read the UPS card")
                 else:
-                    self._on_reading(unit, make, parse.build(raw, make))
+                    reading = parse.build(raw, make)
+                    if reading.usable:
+                        self._on_reading(unit, make, reading)
+                    else:   # answered, but with nothing a UPS would say: not "OK"
+                        self._on_failure(unit, "The card answered but gave no UPS readings")
                 wait = unit.cfg.poll_s if unit.failures == 0 else min(RETRY_MAX_S, unit.cfg.poll_s * 2 ** min(unit.failures, 4))
                 await self._sleep(wait)
         except asyncio.CancelledError:
@@ -423,7 +427,7 @@ class SnmpUpsIntegration(Integration):
             fn = self._poll_fn or real_poll
             make, raw = await fn(cfg)
         reading = parse.build(raw, make)
-        if reading.get("output_status") is None and reading.get("battery_pct") is None:
+        if not reading.usable:
             raise UpsError("The card answered but gave no UPS readings")
         return {"make": make, "model": reading.get("model") or "", "firmware": reading.get("firmware") or "",
                 "name": reading.get("name") or "", "readings": len(reading.values)}

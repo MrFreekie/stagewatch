@@ -227,3 +227,48 @@ async def test_card_lost_while_on_battery_is_not_shown_as_cleared(hub):
         assert [x for x in hub.alarm_notices() if x["id"] == a.id][0]["lost"] is True
     finally:
         await integ.stop()
+
+
+async def _one_poll(hub, raw):
+    """Run one poll of a unit whose card answers ``raw``; return the public message of the unit."""
+    tk = Ticker()
+
+    async def fake_poll(cfg):
+        return "apc", raw
+
+    hub.config.ups_devices = [UpsDeviceConfig(id="rack_ups", host="192.168.1.20", poll_s=5)]
+    integ = SnmpUpsIntegration(hub, poll_fn=fake_poll, clock=tk.clock, sleep=tk.sleep)
+    hub.add_integration(integ)
+    await integ.start()
+    try:
+        await tk.step(0)
+        await until(lambda: DEV in hub.devices and hub.devices[DEV].status != Status.INITIALIZING)
+        return hub.snapshot()["ups_units"]["units"][0]
+    finally:
+        await integ.stop()
+
+
+async def test_card_with_no_usable_readings_is_never_shown_ok(hub):
+    """A card that answers with nothing a UPS would say (wrong make, hidden SNMPv3 view) is not OK."""
+    u = await _one_poll(hub, {"model": "Mystery card"})
+    assert hub.devices[DEV].status == Status.MISSING
+    assert u["status"] == "offline" and u["status_word"] != "OK" and u["on_battery"] is None
+
+
+@pytest.mark.parametrize("code", [1, 5, 8, 11, 19])    # unknown, sleeping, rebooting, sleeping, unlisted
+async def test_unsure_output_state_is_check_and_never_on_mains(hub, code):
+    u = await _one_poll(hub, {"output_status": code, "battery_pct": 100})
+    assert u["status"] == "check" and u["status_word"] == "CHECK"
+    assert u["on_battery"] is None                      # the dashboard shows a dash, not "On mains"
+    assert hub.devices[DEV].status == Status.COMPROMISED
+
+
+async def test_missing_output_state_with_battery_answering_is_check(hub):
+    u = await _one_poll(hub, {"battery_pct": 80})
+    assert u["status"] == "check" and u["on_battery"] is None
+    assert any("output state not reported" in n["text"] for n in u["notes"])
+
+
+async def test_known_mains_state_is_still_ok(hub):
+    u = await _one_poll(hub, {"output_status": 2, "battery_pct": 100})
+    assert u["status_word"] == "OK" and u["on_battery"] is False

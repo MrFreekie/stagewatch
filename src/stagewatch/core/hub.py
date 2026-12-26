@@ -52,6 +52,7 @@ SITE_ENTITIES = {
 DEVICE_OFFLINE_LEVEL = 1
 LOW_DISK_BYTES = 500 * 1024 * 1024   # below this much free space the history is about to stop being saved
 DISK_CHECK_S = 300.0
+HISTORY_FAIL_NOTICE_S = 60.0   # saving has failed this long: say so, whatever the free disk space shows
 CLOCK_STEP_MIN_S = 5.0   # wall clock versus monotonic timer: more than this apart in one second is a step
 EXIT_APPLY = 75  # updater_common.EXIT_APPLY: the launcher applies a pending update/rollback
 
@@ -746,6 +747,21 @@ class Hub:
         if change:
             self._alarm_changed([change])
 
+    def check_history_saving(self, now: float | None = None) -> None:
+        """Every tick: a quiet notice while the history cannot be written (a card that went read-only, a locked
+        or failing disk), which the free-space check cannot see. Readings are kept in memory meanwhile, so
+        the notice goes once saving works again."""
+        now = time.time() if now is None else now
+        failing = self.recorder.save_failing_for(now) >= HISTORY_FAIL_NOTICE_S
+        text = ("Stagewatch cannot save readings to the history, so nothing new is being recorded. "
+                "Check the disk or memory card.")
+        if failing and "hub:history_not_saving" not in self.alarms.active:
+            log.error("The history has not been saved for %d s", self.recorder.save_failing_for(now))
+        change = self.alarms.set_condition("hub:history_not_saving", failing, DEVICE_OFFLINE_LEVEL, text, now,
+                                           silent=True)
+        if change:
+            self._alarm_changed([change])
+
     def expect_clock_step(self, expected: bool = True) -> None:
         """Called (from any thread) just before the Admin clock button changes the operating system's clock,
         and with False if that failed.  Until ``clock_stepped`` reports the step, the once-a-second check
@@ -792,6 +808,7 @@ class Hub:
         now = time.time()
         self._tick_step("clock", self.check_clock)
         self._tick_step("disk", self.check_disk, now)
+        self._tick_step("history saving", self.check_history_saving, now)
         self._tick_step("sleepers", self._check_sleepers, now)
         self._tick_step("site", self.compute_site, now)
         self._tick_step("alarms", self._evaluate_alarms, now)
@@ -875,17 +892,22 @@ class Hub:
         (it stays in the history and reports); silent alarms are never acknowledged here and
         add no markers."""
         acked = self.alarms.ack_all(time.time())
-        for a in acked:
-            self.recorder.log_alarm(a.id, f"ack ({source})", a.level, a.message)
-            self._threshold_action(a.id, "acked")
-            marker_id = self._alarm_markers.pop(a.id, None)
-            if marker_id is not None:
-                try:
-                    self.update_marker(marker_id, hidden=True, current_show_only=False)
-                except Exception:  # noqa: BLE001 - an acknowledge must never fail over a marker
-                    log.exception("Could not hide the marker of an acknowledged alarm")
-        if acked:
-            self.bus.publish("alarms", self.alarm_notices())
+        try:
+            for a in acked:
+                try:   # a full disk or a locked database must not leave the screens sounding
+                    self.recorder.log_alarm(a.id, f"ack ({source})", a.level, a.message)
+                except Exception:  # noqa: BLE001
+                    log.exception("Could not write the acknowledge to the history")
+                self._threshold_action(a.id, "acked")
+                marker_id = self._alarm_markers.pop(a.id, None)
+                if marker_id is not None:
+                    try:
+                        self.update_marker(marker_id, hidden=True, current_show_only=False)
+                    except Exception:  # noqa: BLE001 - an acknowledge must never fail over a marker
+                        log.exception("Could not hide the marker of an acknowledged alarm")
+        finally:
+            if acked:
+                self.bus.publish("alarms", self.alarm_notices())
         return len(acked)
 
     # ------------------------------------------------------------ clock step
@@ -1000,10 +1022,27 @@ class Hub:
         """Next day of the current event, or (new_event_name) day one of a new event. Dashboards
         reload; markers, alarms and history follow the new show."""
         self.recorder.start_show(name, new_event_name=new_event_name, day=day)
+        self._carry_alarms_over()
         self.spl_limits.changed()
         show = self.show_info()
         self.bus.publish("show", show)
         return show
+
+    def _carry_alarms_over(self) -> None:
+        """An alarm or outage still on when a new show day starts is written into the new day's alarm log as
+        already active at its start (and acknowledged, if it was). Otherwise the day's report and Device errors
+        page say all was well while the live screens still show the problem. Never raises."""
+        try:
+            started = self.recorder.show_started - 0.001      # just before the day: the report says "already active"
+            for a in list(self.alarms.active.values()):
+                if a.cleared_at:
+                    continue
+                msg = a.message + (" (silent)" if a.silent else "")
+                self.recorder.log_alarm(a.id, "raise", a.level, msg, ts=started)
+                if a.acked:
+                    self.recorder.log_alarm(a.id, "ack (earlier day)", a.level, msg, ts=started)
+        except Exception:  # noqa: BLE001 - a show change must never fail over the log
+            log.exception("Could not carry the active alarms into the new show day")
 
     def update_show(self, *, name: str | None = None, day: str | None = None, set_day: bool = False) -> dict:
         """Rename the current show and/or change its day (None = derive from its start)."""

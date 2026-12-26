@@ -362,3 +362,43 @@ def test_admin_card_has_next_day_and_new_event_with_confirms():
     assert 'h("input", { type: "date"' in js and "SW.parseDay(input.value)" in js
     assert body.count("confirm(") == 2
     assert "toLocale" not in body
+
+
+def test_alarms_still_active_when_the_next_day_starts_are_in_that_days_record(tmp_path):
+    """A Stop alarm and an offline device that began on Day 1 must not make Day 2 read 'no alarms, no outages'."""
+    import time
+    from stagewatch.core import device_errors as errs
+    from stagewatch.core.config import Threshold
+    from stagewatch.core.hub import Hub
+    from stagewatch.core.model import Device, Entity, Kind, Status
+    from stagewatch.core.report import build as B
+    from stagewatch.core.report.query import ReportScope, open_readonly
+
+    hub = Hub(tmp_path)
+    try:
+        hub.register_device(Device("n1", "Delay tower node", "t", status=Status.OK))
+        hub.register_entity(Entity("n1.temp", "n1", "Temp", Kind.TEMPERATURE, "C", 1))
+        hub.config.thresholds = [Threshold(id="hot", entity="n1.temp", above=30, level=3)]
+        hub.update_state("n1.temp", 35.0)
+        hub.tick()
+        hub.set_device_status("n1", Status.MISSING, "gone")
+        assert {"threshold:hot", "device:n1"} <= set(hub.alarms.active)
+        hub.start_show("Day 2")
+        day2 = hub.recorder.show_id
+        logged = {(r["alarm_id"], r["event"]) for r in hub.recorder.alarm_log()}
+        assert ("threshold:hot", "raise") in logged and ("device:n1", "raise") in logged
+        devices = {"n1": {"name": "Delay tower node", "kind": "Sensor", "status": "missing"}}
+        out = errs.summarise(hub.recorder, [day2], devices, time.time(), hub.recorder.run_id)
+        row = [r for r in out["rows"] if r["key"] == "device:n1"][0]
+        assert row["problems"] or row["dropouts"]
+        hub.recorder.flush()
+        conn = open_readonly(hub.recorder.path, 30)
+        try:
+            data = B.build_report(conn, hub.config, ReportScope(day2, "day"), time.time(), "this hub", True)
+        finally:
+            conn.close()
+        alarms = data.sections["alarms"]["rows"]
+        assert any("hot" in str(a.get("id", "")) and a.get("already_active") for a in alarms), alarms
+        assert data.sections["devices"]["rows"]
+    finally:
+        hub.recorder.close()

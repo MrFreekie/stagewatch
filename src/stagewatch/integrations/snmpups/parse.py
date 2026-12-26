@@ -19,6 +19,8 @@ LIMITS = {
     "runtime_s": (0, 10 * 365 * 86400), "on_battery_s": (0, 10 * 365 * 86400),
 }
 _MAX_TEXT = 80
+#: output states that do not say whether the load is on mains or battery
+UNCERTAIN_OUTPUT = ("unknown", "sleeping", "rebooting")
 
 
 @dataclass
@@ -31,9 +33,17 @@ class UpsReading:
         return self.values.get(name)
 
     @property
+    def usable(self) -> bool:
+        """True when the card gave the output state or the battery charge. Anything less is not a UPS reading."""
+        return self.values.get("output_status") is not None or self.values.get("battery_pct") is not None
+
+    @property
     def on_battery(self) -> bool | None:
+        """None when the output state is missing or one that says nothing about the supply (never "on mains")."""
         s = self.values.get("output_status")
-        return None if s is None else s in ("on battery", "battery test")
+        if s is None or s in UNCERTAIN_OUTPUT or s.startswith("unknown"):
+            return None
+        return s in ("on battery", "battery test")
 
 
 def _text(raw) -> str | None:
