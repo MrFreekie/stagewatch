@@ -2285,6 +2285,7 @@
     $("marker-form").hidden = PREVIEW || !(state.isAdmin || (state.dash && state.dash.allow_marker));
     layoutCards();
     renderAlarms();
+    cardGuard.prune(assignedCards());
     for (const id of assignedCards()) safely(id, () => CARDS[id].render());
     if (state.selectedMarker !== null) {   // after a reconnect: the marker may have changed or gone
       if (!findMarker(state.selectedMarker)) { state.selectedMarker = null; noteEdit = null; $("delta").hidden = true; }
@@ -2355,6 +2356,7 @@
     previewStrip();
     layoutCards();
     renderAlarms();
+    cardGuard.prune(assignedCards());
     for (const id of assignedCards()) safely(id, () => CARDS[id].render());
     if (!has("schedule")) stopScheduleTimer();
     if (!has("wall_clock")) stopWallClockTimer();
@@ -2477,5 +2479,5 @@
   // does work while its card is on this dashboard.
   setInterval(() => { if (has("chart")) loadHistory(); if (has("env_tiles")) loadTileHistory(false); }, 60000);
   setInterval(() => { if (has("spl_live")) loadSplHistory(); }, 60000);
-  setInterval(() => { state.now = serverNow(); if (has("sensors")) safely("sensors", renderSensors); if (has("barometer")) safely("barometer", renderBarometer); if (has("equipment")) safely("equipment", renderEquipment); if (has("power")) safely("power", renderPower); if (has("power_tree")) { safely("power_tree", renderPowerTree); if (Date.now() - ptUi.at > 30000) loadPowerTree(); if (Date.now() - ptUi.trendAt > 45000) loadPowerTrend(); } if (has("pi_host")) safely("pi_host", renderPiHost); if (has("witmotion_tilt")) safely("witmotion_tilt", renderWitmotion); if (has("alignment_drift")) safely("alignment_drift", renderDrift); if (has("hf_air_loss")) safely("hf_air_loss", renderAir); if (has("power") && Date.now() - pwHist.at > 15000) safely("power_history", loadPowerHistory); if (has("spl_live")) safely("spl_live", renderSpl); if (has("spl_limits")) safely("spl_limits", renderSplLimits); if (wantLimits() && Date.now() - splLim.at > 60000) loadSplLimits(); }, 5000);
+  setInterval(() => { state.now = serverNow(); if (has("sensors")) safely("sensors", renderSensors); if (has("barometer")) safely("barometer", renderBarometer); if (has("equipment")) safely("equipment", renderEquipment); if (has("power")) safely("power", renderPower); if (has("power_tree")) { safely("power_tree", renderPowerTree); if (Date.now() - ptUi.at > 30000) loadPowerTree(); if (Date.now() - ptUi.trendAt > 45000) loadPowerTrend(); } if (has("pi_host")) safely("pi_host", renderPiHost); if (has("witmotion_tilt")) safely("witmotion_tilt", renderWitmotion); if (has("alignment_drift")) safely("alignment_drift", renderDrift); if (has("hf_air_loss")) safely("hf_air_loss", renderAir); if (has("power") && Date.now() - pwHist.at > 15000) loadPowerHistory(); if (has("spl_live")) safely("spl_live", renderSpl); if (has("spl_limits")) safely("spl_limits", renderSplLimits); if (wantLimits() && Date.now() - splLim.at > 60000) loadSplLimits(); }, 5000);
 })();

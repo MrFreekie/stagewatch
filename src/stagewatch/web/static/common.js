@@ -179,6 +179,8 @@ SW.cardGuard = function (report) {
         return false;
       }
     },
+    // A card taken off the dashboard can no longer draw cleanly, so it must not keep the header on Error.
+    prune(keep) { for (const n of Array.from(faulty)) if (n !== "alarms" && keep.indexOf(n) < 0) faulty.delete(n); },
     faulty() { return faulty.size > 0; },
     names() { return Array.from(faulty); },
   };

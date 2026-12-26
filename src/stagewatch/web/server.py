@@ -1784,8 +1784,23 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             raise HTTPException(403, "Acknowledge is not enabled on this dashboard")
         return {"acked": hub.ack_alarms("admin" if admin else f"dashboard:{body.dashboard}", _ack_only(body.alarms))}
 
+    async def config_guard():
+        """A settings save that fails (full or read-only disk) must not stay in force.  Most admin
+        handlers change ``hub.config`` and then write the file; if the write raises, put back what
+        was there so the running hub, the screens and the file all agree, and say so plainly."""
+        before = hub.config.model_copy(deep=True)
+        try:
+            yield
+        except OSError as exc:
+            for name in type(hub.config).model_fields:
+                setattr(hub.config, name, getattr(before, name))
+            log.warning("settings not saved (%s); the change was not applied", type(exc).__name__)
+            raise HTTPException(
+                507, "Not saved: Stagewatch could not write its settings file (is the disk full or "
+                     "read-only?). Nothing has been changed.") from None
+
     # ------------------------------------------------------------- auth
-    @app.post("/api/admin/setup", dependencies=[Depends(require_same_origin)])
+    @app.post("/api/admin/setup", dependencies=[Depends(require_same_origin), Depends(config_guard)])
     async def setup(body: PinBody, response: Response):
         if hub.config.admin.pin_hash:
             raise HTTPException(409, "Admin PIN already set")
@@ -1826,21 +1841,6 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             signer.rotate()   # ends every session, so a copy of this cookie stops working too
         response.delete_cookie(COOKIE)
         return {"ok": True}
-
-    async def config_guard():
-        """A settings save that fails (full or read-only disk) must not stay in force.  Most admin
-        handlers change ``hub.config`` and then write the file; if the write raises, put back what
-        was there so the running hub, the screens and the file all agree, and say so plainly."""
-        before = hub.config.model_copy(deep=True)
-        try:
-            yield
-        except OSError as exc:
-            for name in type(hub.config).model_fields:
-                setattr(hub.config, name, getattr(before, name))
-            log.warning("settings not saved (%s); the change was not applied", type(exc).__name__)
-            raise HTTPException(
-                507, "Not saved: Stagewatch could not write its settings file (is the disk full or "
-                     "read-only?). Nothing has been changed.") from None
 
     @app.put("/api/admin/pin", dependencies=[Depends(require_admin), Depends(require_same_origin), Depends(config_guard)])
     async def change_pin(body: ChangePinBody, request: Request, response: Response):
@@ -2422,6 +2422,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         if new.enabled and not hub.emulate and not (new.host and new.port):
             raise HTTPException(422, "Enter the address and port of the Smaart computer first")
         hub.config.spl = new
+        hub.save_config()                      # saved first: a refused save must not move the running source
         integ = hub.integrations.get("smaart")
         if integ is not None:
             try:
@@ -2431,7 +2432,6 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
                 await integ.apply(restart=again)
             except Exception:  # noqa: BLE001 - the settings are saved either way
                 log.exception("Could not apply the sound level settings")
-        hub.save_config()
         n = len(new.effective_slots())
         log.info("Sound level settings saved (%s, %d value%s, password %s)", "on" if new.enabled else "off", n,
                  "" if n == 1 else "s", "set" if new.password else "not set")

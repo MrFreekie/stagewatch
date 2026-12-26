@@ -55,3 +55,33 @@ def test_failed_save_does_not_come_back_with_the_next_save(client, monkeypatch):
 def test_good_save_still_works(client):
     assert client.put("/api/admin/thresholds", json=[THRESHOLD]).status_code == 200
     assert [t.id for t in client.hub.config.thresholds] == ["t1"]
+
+
+def test_failed_first_pin_save_leaves_admin_unclaimed(tmp_path, monkeypatch):
+    hub = Hub(tmp_path, emulate=True)
+    with TestClient(create_app(hub), raise_server_exceptions=False) as c:
+        _disk_full(monkeypatch, hub)
+        r = c.post("/api/admin/setup", json={"pin": "1234"})
+        assert r.status_code == 507
+        assert hub.config.admin.pin_hash == ""   # not left set in memory only, to vanish at restart
+
+
+def test_failed_save_does_not_apply_sound_level_settings(client, monkeypatch):
+    applied = []
+
+    class Fake:
+        def admin_status(self):
+            return {}
+
+        async def apply(self, restart=False):
+            applied.append(restart)
+
+        async def stop(self):
+            pass
+
+    client.hub.integrations["smaart"] = Fake()
+    _disk_full(monkeypatch, client.hub)
+    r = client.put("/api/admin/spl", json={"enabled": False})
+    assert r.status_code == 507
+    client.hub.integrations.pop("smaart")
+    assert applied == []   # the running source must not move to settings that were refused

@@ -36,5 +36,9 @@ g.run("power", () => {});                                // its own next clean d
 eq(g.faulty(), false, "the card's own clean draw clears the fault");
 eq(g.names(), [], "nothing listed");
 
+g.run("old_card", () => { throw new Error("x"); });
+g.prune(["power"]);                                      // the card was taken off the dashboard
+eq(g.faulty(), false, "a removed card no longer holds the header on Error");
+
 if (fails) process.exit(1);
 console.log("ok");
