@@ -1349,6 +1349,7 @@ SW.previewDraft = function (draft, saved, known) {
   if (own(draft, "stage")) { if (!str(draft.stage, 40)) return null; out.stage = draft.stage; }
   if (own(draft, "contacts_area")) { if (!str(draft.contacts_area, 40)) return null; out.contacts_area = draft.contacts_area; }
   if (own(draft, "clock_style")) { if (!str(draft.clock_style, 20)) return null; out.clock_style = draft.clock_style; }
+  if (own(draft, "theme")) { if (["dark", "light", "device"].indexOf(draft.theme) < 0) return null; out.theme = draft.theme; }
   for (const k of ["show_dew_point", "show_contact_phones"]) {
     if (own(draft, k)) { if (typeof draft[k] !== "boolean") return null; out[k] = draft[k]; }
   }

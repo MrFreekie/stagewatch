@@ -349,16 +349,23 @@
     const layout = (state.dash && state.dash.layout) || "tablet";
     btn.hidden = layout === "wall" && on;
   }
-  // Day / Night: follows the device until tapped, then this screen remembers the choice.
+  // Day / Night: dark unless the dashboard's own Screen look setting (Admin, Edit cards) says light or
+  // "match the device"; a tap on this button is remembered by this browser and wins over that setting.
   const THEME_KEY = "stagewatch.theme";
   const deviceIsLight = () => !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
   const isDay = () => {
     const t = document.documentElement.getAttribute("data-theme");
-    return t ? t === "light" : deviceIsLight();
+    return t === "device" ? deviceIsLight() : t === "light";
   };
+  const dashTheme = () => {
+    const t = state.dash && state.dash.theme;
+    return t === "light" || t === "device" ? t : "dark";
+  };
+  let themePick = "";   // this browser's own Day / Night tap ("day", "night"), or "" to follow the dashboard's setting
   function applyTheme(pick) {
-    if (pick === "day" || pick === "night") document.documentElement.setAttribute("data-theme", pick === "day" ? "light" : "dark");
-    else document.documentElement.removeAttribute("data-theme");
+    if (pick !== undefined) themePick = pick;
+    if (themePick === "day" || themePick === "night") document.documentElement.setAttribute("data-theme", themePick === "day" ? "light" : "dark");
+    else document.documentElement.setAttribute("data-theme", dashTheme());
     const day = isDay(), btn = $("theme-toggle");
     btn.textContent = day ? "☾ Night" : "☀ Day";   // what a tap switches to
     btn.setAttribute("aria-label", day ? "Switch to night mode (dark)" : "Switch to day mode (light)");
@@ -371,7 +378,12 @@
   });
   let savedTheme = "";
   try { savedTheme = localStorage.getItem(THEME_KEY) || ""; } catch (_) { /* private mode: follow the device */ }
-  applyTheme(savedTheme);
+  applyTheme(PREVIEW ? "" : savedTheme);   // the editor preview always shows the saved setting, not this browser's tap
+  // The dashboard arrives after the page has painted (and can change while it is open): re-apply only if the look would change.
+  function syncTheme() {
+    const want = themePick === "day" ? "light" : themePick === "night" ? "dark" : dashTheme();
+    if (document.documentElement.getAttribute("data-theme") !== want) applyTheme();
+  }
 
   $("sound-toggle").addEventListener("click", () => {
     if (PREVIEW) return;
@@ -2255,6 +2267,7 @@
     state.isAdmin = msg.is_admin;
     savedDash = msg.dashboard;
     state.dash = previewDash();
+    syncTheme();
     state.now = msg.now;
     syncClock(msg.now);
     if (!state.dash && !state.isAdmin) { location.href = "/"; return; }
@@ -2334,6 +2347,7 @@
     if (!d || typeof d !== "object" || d.type !== "sw-preview-draft" || !state.isAdmin || !savedDash) return;
     draft = d.draft === null ? null : (SW.previewDraft(d.draft, savedDash, Object.keys(CARDS)) ? d.draft : null);
     state.dash = previewDash();
+    syncTheme();
     previewStrip();
     layoutCards();
     renderAlarms();

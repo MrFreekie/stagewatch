@@ -26,7 +26,7 @@
   color-scheme: dark;
 }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
+  :root[data-theme="device"] {
     --bg: #f3f5f9; --panel: #ffffff; --panel-2: #eef1f6; --text: #151a24; --muted: #5d6678;
     --grid: #dde2ea; --accent: #1a66c4; --on-accent: #fff; --ok: #0e7a47; --warn: #8a5a0f; --warn-fill: #b7791f; --alert: #c75a12;
     --stop: #cc2233; --marker: #d9950b; color-scheme: light;
@@ -79,8 +79,8 @@ header.top .brand[hidden], header.top .brand-l { display: none; }
 header.top .brand-d.invert { filter: invert(1) hue-rotate(180deg); }
 header.top .brand-d.plate { background: #fff; border-radius: 6px; padding: 3px 6px; }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) header.top .brand-l:not([hidden]) { display: block; }
-  :root:not([data-theme="dark"]) header.top .brand-d { display: none; } }
+  :root[data-theme="device"] header.top .brand-l:not([hidden]) { display: block; }
+  :root[data-theme="device"] header.top .brand-d { display: none; } }
 :root[data-theme="light"] header.top .brand-l:not([hidden]) { display: block; }
 :root[data-theme="light"] header.top .brand-d { display: none; }
 :root[data-theme="dark"] header.top .brand-l { display: none; }
@@ -352,7 +352,7 @@ body.layout-wall #schedule-card.sched-stale { display: none !important; }
 .sched-tag.lvl-warn { background: var(--warn-fill); }
 .sched-tag.lvl-alert { background: var(--alert); }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) .sched-tag.lvl-warn, :root:not([data-theme="dark"]) .sched-tag.lvl-alert { color: var(--text); }
+  :root[data-theme="device"] .sched-tag.lvl-warn, :root[data-theme="device"] .sched-tag.lvl-alert { color: var(--text); }
 }
 :root[data-theme="light"] .sched-tag.lvl-warn, :root[data-theme="light"] .sched-tag.lvl-alert { color: var(--text); }
 .sched-more { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
@@ -524,7 +524,7 @@ p.event-now { margin: 4px 0; overflow-wrap: break-word; word-wrap: break-word; }
 .event-group li { margin: 4px 0; }
 p.hint { font-size: 13px; line-height: 1.4; margin: 8px 0; max-width: 60ch; }
 p.warn-text button { display: block; margin-top: 8px; max-width: 100%; text-align: left; }
-@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .warn-text { color: #8a5a0f; } }
+@media (prefers-color-scheme: light) { :root[data-theme="device"] .warn-text { color: #8a5a0f; } }
 :root[data-theme="light"] .warn-text { color: #8a5a0f; }
 button.theme-toggle { min-height: 44px; padding: 6px 12px; font-weight: 600; white-space: nowrap; }
 #software .sw-sub, dialog.sw-dialog h3.sw-sub { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; margin: 16px 0 6px; }
@@ -1606,7 +1606,7 @@ body.layout-wall .pt-empty { font-size: 32px; }
 .adv-status.adv-none { color: var(--muted); }
 /* Day mode: --warn on white is under 4.5:1 for small text, so the CHECK word uses a darker amber (about 6:1). */
 :root[data-theme="light"] .adv-status.adv-check { color: #8a5a00; }
-@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .adv-status.adv-check { color: #8a5a00; } }
+@media (prefers-color-scheme: light) { :root[data-theme="device"] .adv-status.adv-check { color: #8a5a00; } }
 /* Stale: greyed, not faded (opacity on every child compounded and dropped the text under 4.5:1). */
 .adv-stale, .adv-stale * { color: var(--muted); }
 .adv-list { list-style: none; margin: 0; padding: 0; }
@@ -1793,7 +1793,7 @@ body.layout-wall .wifi-note { font-size: 28px; }
 .cond-kit-result { flex-basis: 100%; margin: 0; min-height: 1.4em; font-weight: 600; }
 .cond-kit-below { color: var(--alert); }
 .cond-kit-close { color: var(--warn); }
-@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .cond-kit-close { color: #8a5a0f; } }
+@media (prefers-color-scheme: light) { :root[data-theme="device"] .cond-kit-close { color: #8a5a0f; } }
 :root[data-theme="light"] .cond-kit-close { color: #8a5a0f; }
 .cond-foot { margin: 0 0 6px; }
 body.layout-phone .cond-word { font-size: 26px; }
