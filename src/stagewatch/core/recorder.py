@@ -921,7 +921,7 @@ class Recorder:
             ro.close()
 
     def history(self, entity_ids: list[str], since: float, until: float | None = None,
-                max_points: int = 600, show_id: int | None = None) -> dict[str, list[list[float]]]:
+                max_points: int = 600, show_id: int | None = None, *, _db=None) -> dict[str, list[list[float]]]:
         """Per-entity [[ts, value], ...], averaged into at most max_points
         time buckets so a 12-hour show still draws quickly on a tablet. The mean of a bucket is weighted by the
         time each stored reading held (``_held_buckets``), not by the number of rows, because a steady value is
@@ -929,31 +929,44 @@ class Recorder:
 
         Sound levels from measurement software are never averaged: each bucket gives the last
         recorded reading in it, with that reading's own time (``_last_in_buckets``)."""
-        self.flush()
+        db = _db if _db is not None else self._db
+        if _db is None:
+            self.flush()
         until = until if until is not None else time.time()
         show_id = show_id if show_id is not None else self.show_id
         bucket = max((until - since) / max(max_points, 1), 0.001)
         out: dict[str, list[list[float]]] = {}
         for entity_id in entity_ids:
             if self._is_sound_level(entity_id):
-                out[entity_id] = self._last_in_buckets(entity_id, since, until, bucket, show_id)
+                out[entity_id] = self._last_in_buckets(entity_id, since, until, bucket, show_id, db)
                 continue
-            cur = self._db.execute(
+            cur = db.execute(
                 "SELECT ts, value FROM states WHERE show_id = ? AND entity_id = ? AND ts >= ? AND ts <= ? "
                 "ORDER BY ts, rowid", (show_id, entity_id, since, until))
             out[entity_id] = _held_buckets(cur, since, bucket, until)
         return out
+
+    def history_threaded(self, entity_ids: list[str], since: float, until: float | None = None,
+                         max_points: int = 600) -> dict[str, list[list[float]]]:
+        """``history`` for a worker thread (the web handler): its own read-only connection, so the hub's
+        connection is never shared and nothing is written. The caller flushes first (``flush`` writes, so
+        it stays on the hub's thread)."""
+        ro = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            return self.history(entity_ids, since, until, max_points, _db=ro)
+        finally:
+            ro.close()
 
     def _is_sound_level(self, entity_id: str) -> bool:
         meta = self._meta.get(entity_id)
         return meta is not None and meta[1] == "sound_level"
 
     def _last_in_buckets(self, entity_id: str, since: float, until: float, bucket: float,
-                         show_id: int) -> list[list[float]]:
+                         show_id: int, db=None) -> list[list[float]]:
         """[[ts, value], ...]: the last recorded reading of each time bucket, untouched (no
         averaging, no rounding). "Not available" records are skipped and a bucket with no real
         reading adds no point, so an outage stays a gap."""
-        rows = self._db.execute(
+        rows = (db or self._db).execute(
             "SELECT s.ts, s.value FROM states s JOIN ("
             "  SELECT MAX(rowid) AS r FROM states WHERE show_id = ? AND entity_id = ? AND ts >= ? AND ts <= ? "
             "  AND value IS NOT NULL GROUP BY CAST((ts - ?) / ? AS INTEGER)) last ON s.rowid = last.r "
