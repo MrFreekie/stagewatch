@@ -11,7 +11,7 @@ from stagewatch.web.server import create_app
 
 def test_silent_alarm_is_not_sounding_and_not_in_max_level():
     eng = AlarmEngine()
-    eng.set_condition("device:x", True, 3, "X: missing", 1.0, silent=True)
+    eng.set_condition("device:x", True, 1, "X: missing", 1.0, silent=True)
     assert eng.sounding is False
     assert eng.max_level == 0
     assert eng.to_list()[0]["silent"] is True
@@ -26,7 +26,7 @@ def test_default_alarm_is_audible_and_dict_carries_flag():
 
 def test_ack_all_skips_silent_and_mix_behaves():
     eng = AlarmEngine()
-    eng.set_condition("device:quiet", True, 3, "quiet", 1.0, silent=True)
+    eng.set_condition("device:quiet", True, 1, "quiet", 1.0, silent=True)
     eng.set_condition("device:loud", True, 2, "loud", 2.0)
     assert eng.sounding and eng.max_level == 2
     acked = eng.ack_all()
@@ -99,5 +99,6 @@ def test_dashboard_js_banner_uses_notice_style_and_hides_ack_for_silent_only():
     import stagewatch.web as web
     js = (Path(web.__file__).parent / "static" / "dashboard.js").read_text(encoding="utf-8")
     assert '" show notice"' in js and "a.silent" in js
-    # Ack is driven by state.sounding, which the server computes without silent alarms.
-    assert '$("ack").hidden = !(canAck && state.sounding)' in js
+    # Ack is offered for anything loud and unacknowledged (sounding, or cleared and waiting), never for notices.
+    assert 'const waiting = state.alarms.some((a) => !a.silent && !a.acked)' in js
+    assert '$("ack").hidden = !(canAck && (state.sounding || waiting))' in js

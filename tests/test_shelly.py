@@ -1286,7 +1286,7 @@ async def test_frequency_warns_when_close_to_and_outside_the_uk_50_hz_limits(hub
         assert got() == expect, hz
     feed(integ, pmf(49.49), T0 + 1)
     assert "49.49 Hz is outside the UK range (49.5 to 50.5 Hz)" in hub.alarms.active["power:rack.freq"].message
-    assert hub.alarms.active["power:rack.freq"].silent
+    assert not hub.alarms.active["power:rack.freq"].silent      # outside the UK limits is an alert: it sounds
 
 
 async def test_frequency_range_for_the_day_is_kept_with_times(hub):

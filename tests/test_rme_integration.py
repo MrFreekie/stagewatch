@@ -111,13 +111,15 @@ async def test_the_six_minute_script_psu_clock_offline_gap_and_unknown_word(hub)
         assert (m1["status"], m1["level"]) == ("warning", 2)                       # redundancy alert on: an Alert
         assert hub.devices[D1].status == Status.COMPROMISED
         alarm = hub.alarms.active[f"rme:{U1}:psu"]
-        assert alarm.level == 2 and alarm.silent is True and "power supply 2 off" in alarm.message
-        assert hub.alarms.sounding is False and hub.alarms.max_level == 0           # silent: nothing sounds
+        assert alarm.level == 2 and alarm.silent is False and "power supply 2 off" in alarm.message
+        assert hub.alarms.sounding is True and hub.alarms.max_level == 2            # a power supply off is an alert: it sounds
         lost = marker(hub, "PSU 2 lost")
         assert lost.label == "RME Stage L pre (simulated): PSU 2 lost" and lost.source == "rme" and lost.hidden is False
 
         await tk.step(1, 15)                                                       # t = 115: restored
-        assert hub.entities[f"{D1}.psu_2"].value == 1.0 and f"rme:{U1}:psu" not in hub.alarms.active
+        assert hub.entities[f"{D1}.psu_2"].value == 1.0
+        assert hub.alarms.active[f"rme:{U1}:psu"].cleared_at and not hub.alarms.sounding   # cleared, waiting for an acknowledge
+        assert hub.ack_alarms("test") == 1 and f"rme:{U1}:psu" not in hub.alarms.active
         marker(hub, "PSU 2 restored")
         assert hub.devices[D1].status == Status.OK
 

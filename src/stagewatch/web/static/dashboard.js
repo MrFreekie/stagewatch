@@ -183,6 +183,15 @@
     state.alarms = list;
     alarmsAt = steadyNow();
   }
+  // The alarm bar stays on screen while the page scrolls, just under the sticky header (the wall layout has
+  // no sticky header, so the bar sticks to the top edge there). The header's height is measured, not guessed.
+  function fitAlarmBar() {
+    const hdr = document.querySelector("header.top");
+    const wall = document.body.classList.contains("layout-wall");
+    document.documentElement.style.setProperty("--hdr-h", (hdr && !wall ? hdr.offsetHeight : 0) + "px");
+  }
+  window.addEventListener("resize", fitAlarmBar);
+  if (window.ResizeObserver && document.querySelector("header.top")) new ResizeObserver(fitAlarmBar).observe(document.querySelector("header.top"));
   function renderAlarms() {
     clearTimeout(alarmTimer);
     const bar = $("alarms");
@@ -194,7 +203,10 @@
     // Only silent alarms: a calm "notice" style, no level colour, no Ack.
     bar.className = "alarm-bar" + (loud.length ? ` show l${Math.max(...loud.map((a) => a.level))}` : (active.length || older.length ? " show notice" : ""))
       + (state.sounding ? " sounding" : "");
-    const line = (a) => h("li", { class: a.silent ? "silent" : "" }, h("span", { class: "lvl" }, a.silent ? "notice" : a.level_name), h("span", { class: "sr-only" }, ": "), a.message, a.acked ? h("span", { class: "muted" }, " (acknowledged)") : null);
+    // An alert or stop that cleared by itself stays listed, with the time, until someone acknowledges it.
+    const line = (a) => h("li", { class: a.silent ? "silent" : (a.cleared_at ? "cleared" : "") }, h("span", { class: "lvl" }, a.silent ? "notice" : a.level_name), h("span", { class: "sr-only" }, ": "), a.message,
+      a.cleared_at ? h("span", { class: "cleared-note" }, SW.clearedNote(a)) : null,
+      a.acked ? h("span", { class: "muted" }, " (acknowledged)") : null);
     const fold = older.length ? h("li", { class: "older" },
       h("details", { open: olderOpen, ontoggle: (ev) => { olderOpen = ev.target.open; } },
         h("summary", {}, `Older notices (${older.length})`),
@@ -205,7 +217,10 @@
     if (active.length > cap) lines.push(h("li", { class: "more" }, `+${active.length - cap} more`));
     $("alarm-list").replaceChildren(...lines, ...(fold ? [fold] : []));
     const canAck = !PREVIEW && (state.isAdmin || (state.dash && state.dash.allow_ack));
-    $("ack").hidden = !(canAck && state.sounding);
+    // Acknowledge is offered while anything loud is unacknowledged, including one that has already cleared.
+    const waiting = state.alarms.some((a) => !a.silent && !a.acked);
+    $("ack").hidden = !(canAck && (state.sounding || waiting));
+    fitAlarmBar();
     sounder.set(state.sounding && !PREVIEW);
     renderSound();
     renderMessages();

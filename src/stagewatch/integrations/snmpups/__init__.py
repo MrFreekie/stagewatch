@@ -197,7 +197,7 @@ class SnmpUpsIntegration(Integration):
         for uid in [u for u in self._units if u not in wanted]:
             unit = self._units.pop(uid)
             await self._cancel(unit)
-            self._clear_alarms(unit)
+            self._clear_alarms(unit, latch=False)        # gone for good: nothing is left waiting for an acknowledge
             self.hub.remove_device(unit.device_id)       # its history stays
         for uid, cfg in wanted.items():
             key = (self.emulate, cfg.model_dump_json())
@@ -276,7 +276,7 @@ class SnmpUpsIntegration(Integration):
         unit.failures += 1
         was_up = unit.phase == "up"
         unit.phase, unit.detail = "down", detail
-        self._clear_alarms(unit)
+        self._clear_alarms(unit, lost=True)      # contact lost: a line left behind says so, not "cleared"
         if was_up:
             self._emit(unit, "link", "went offline")
         self.hub.set_device_status(unit.device_id, Status.MISSING, detail, silent_alarm=True)
@@ -327,11 +327,11 @@ class SnmpUpsIntegration(Integration):
                 self._emit(unit, "test", f"self-test {now['test']}")
         unit.last_notes = now
 
-    def _clear_alarms(self, unit: _Unit) -> None:
-        self._set_alarms(unit, {})
+    def _clear_alarms(self, unit: _Unit, latch: bool = True, lost: bool = False) -> None:
+        self._set_alarms(unit, {}, latch=latch, lost=lost)
 
-    def _set_alarms(self, unit: _Unit, wanted: dict) -> None:
-        """Make the unit's alarm conditions match ``wanted``. Every notice is silent."""
+    def _set_alarms(self, unit: _Unit, wanted: dict, latch: bool = True, lost: bool = False) -> None:
+        """Make the unit's alarm conditions match ``wanted``. An advisory is a silent notice; an alert is not (the alarm engine decides)."""
         changes, name, now = [], unit.name(), time.time()
         for key in set(wanted) | set(unit.alarms):
             want = (wanted[key][0], f"{name}: {wanted[key][1]}") if key in wanted else None
@@ -339,7 +339,7 @@ class SnmpUpsIntegration(Integration):
                 continue
             aid = f"snmpups:{unit.cfg.id}:{key}"
             if want is None:
-                change = self.hub.alarms.set_condition(aid, False, 0, "", now)
+                change = self.hub.alarms.set_condition(aid, False, 0, "", now, latch=latch, lost=lost)
                 unit.alarms.pop(key, None)
             else:
                 change = self.hub.alarms.set_condition(aid, True, want[0], want[1], now, silent=True)
