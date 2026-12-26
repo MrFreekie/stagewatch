@@ -200,7 +200,7 @@ class Sensor:
             level = 0
             for t in self.hub.config.thresholds:
                 a = self.hub.alarms.active.get(f"threshold:{t.id}") if t.enabled and t.entity == eid else None
-                if a is not None:
+                if a is not None and not a.latched:   # a cleared one still waiting for an acknowledge is not tilted now
                     level = max(level, a.level)
             out[key] = level
         return out

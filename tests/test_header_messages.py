@@ -58,4 +58,4 @@ def test_panel_survives_rerenders_and_closes_three_ways():
 
 def test_no_new_public_alarm_fields():
     src = (ROOT.parent / "src" / "stagewatch" / "core" / "alarms.py").read_text(encoding="utf-8")
-    assert '"silent": self.silent}' in src
+    assert '"silent": self.silent,' in src and '"cleared_at": self.cleared_at or None,' in src

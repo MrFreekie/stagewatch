@@ -76,11 +76,16 @@ async def test_simulated_ups_goes_on_battery_and_recovers(hub):
         await tk.step(10, 25)                                  # t = 250 s: the simulated power cut began at 240 s
         await until(lambda: any("on battery" in t for t in labels(hub)))
         assert hub.devices[DEV].status == Status.COMPROMISED and "snmpups:rack_ups:battery" in alarm_ids(hub)
-        assert all(a.silent for a in hub.alarms.active.values() if a.id.startswith("snmpups:"))
+        assert all(not a.silent for a in hub.alarms.active.values() if a.id.startswith("snmpups:"))   # on battery is an alert: it sounds
+        assert hub.alarms.sounding
         await tk.step(10, 13)                                  # t = 380 s: mains is back
         await until(lambda: any("back on mains" in t for t in labels(hub)))
-        assert hub.devices[DEV].status == Status.OK and alarm_ids(hub) == set()
-        assert len([t for t in labels(hub) if "on battery" in t]) == 1                   # marked once
+        assert hub.devices[DEV].status == Status.OK
+        assert alarm_ids(hub) == {"snmpups:rack_ups:battery"}                            # cleared, still waiting for an acknowledge
+        assert hub.alarms.active["snmpups:rack_ups:battery"].cleared_at and not hub.alarms.sounding
+        assert hub.ack_alarms("test") == 1 and alarm_ids(hub) == set()
+        assert len([t for t in labels(hub) if "on battery" in t and not t.startswith("ALARM")]) == 1   # marked once
+        assert any(t.startswith("ALARM:") and "on battery" in t for t in labels(hub))      # and, as an alert, an alarm marker
     finally:
         await integ.stop()
 
@@ -193,5 +198,32 @@ async def test_a_unit_that_goes_away_says_so_with_its_age(hub):
         u = hub.snapshot()["ups_units"]["units"][0]
         assert u["status_word"] == "OFFLINE" and u["link_up"] is False and u["battery_pct"] == 90   # last value kept
         assert u["last_age_s"] is not None and u["last_age_s"] >= 5
+    finally:
+        await integ.stop()
+
+
+async def test_card_lost_while_on_battery_is_not_shown_as_cleared(hub):
+    """A power cut can kill the network card. The 'on battery' line must then say contact was lost."""
+    tk = Ticker()
+    state = {"fail": False}
+
+    async def fake_poll(cfg):
+        if state["fail"]:
+            raise UpsError("No answer from the UPS card")
+        return "apc", {"output_status": 3, "battery_pct": 90}   # 3 = on battery
+
+    hub.config.ups_devices = [UpsDeviceConfig(id="rack_ups", host="192.168.1.20", poll_s=5)]
+    integ = SnmpUpsIntegration(hub, poll_fn=fake_poll, clock=tk.clock, sleep=tk.sleep)
+    hub.add_integration(integ)
+    await integ.start()
+    try:
+        await tk.step(0)
+        await until(lambda: "snmpups:rack_ups:battery" in hub.alarms.active)
+        state["fail"] = True
+        await tk.step(5, 3)
+        await until(lambda: hub.snapshot()["ups_units"]["units"][0]["status"] == "offline")
+        a = hub.alarms.active["snmpups:rack_ups:battery"]
+        assert a.cleared_at and a.lost and not hub.alarms.sounding
+        assert [x for x in hub.alarm_notices() if x["id"] == a.id][0]["lost"] is True
     finally:
         await integ.stop()

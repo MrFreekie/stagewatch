@@ -187,8 +187,10 @@ def test_alarm_that_clears_by_itself_keeps_its_marker(tmp_path):
     hub.update_state("foh.temperature", 35.0)
     hub.tick()
     hub.update_state("foh.temperature", 20.0)
-    hub.tick()  # cleared, never acknowledged
-    assert hub.ack_alarms("admin") == 0
+    hub.tick()  # cleared, never acknowledged: the line stays until it is, the marker stays visible
+    assert [m.hidden for m in _alarm_markers(hub)] == [False]
+    assert hub.ack_alarms("admin") == 1 and hub.alarms.active == {}
+    assert [m.hidden for m in _alarm_markers(hub)] == [False]
     hub.update_state("foh.temperature", 36.0)
     hub.tick()  # raised again: a new marker; acknowledging hides only that one
     assert hub.ack_alarms("admin") == 1
@@ -223,7 +225,7 @@ def test_dashboard_marker_ui_is_safe_and_wired():
 
 def test_silent_alarms_add_no_marker_and_are_not_acknowledged(tmp_path):
     hub = Hub(tmp_path)
-    change = hub.alarms.set_condition("device:x", True, 3, "X: missing", time.time(), silent=True)
+    change = hub.alarms.set_condition("device:x", True, 1, "X: missing", time.time(), silent=True)
     hub._alarm_changed([change])
     assert _alarm_markers(hub) == [] and hub.ack_alarms("admin") == 0
     hub.recorder.close()

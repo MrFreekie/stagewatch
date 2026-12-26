@@ -241,6 +241,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 .alarm-bar { display: none; border-radius: var(--radius); padding: 12px 14px; gap: 12px; align-items: center; flex-wrap: wrap; }
 .alarm-bar.show { display: flex; }
+/* The bar stays on screen while the page scrolls: under the sticky header (--hdr-h, set by dashboard.js) and, on
+   the wall layout (no sticky header), at the top edge. It scrolls inside itself rather than cover the page. */
+.alarm-bar { position: -webkit-sticky; position: sticky; top: var(--hdr-h, 0px); z-index: 25; max-height: 40vh; overflow-y: auto;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .45); }
+.alarm-bar li.cleared .cleared-note { font-weight: 700; }
 .alarm-bar.l1 { background: rgba(245, 184, 61, .25); background: color-mix(in srgb, var(--warn) 22%, var(--panel)); border: 1px solid var(--warn); }
 .alarm-bar.l2 { background: rgba(255, 138, 61, .3); background: color-mix(in srgb, var(--alert) 28%, var(--panel)); border: 1px solid var(--alert); }
 .alarm-bar.l3 { background: rgba(255, 77, 94, .35); background: color-mix(in srgb, var(--stop) 32%, var(--panel)); border: 2px solid var(--stop); }
