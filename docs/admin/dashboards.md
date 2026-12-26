@@ -169,6 +169,19 @@ Eight cards have a **Card width** choice, **Full** or **Half**, beside them once
 The other cards flow by themselves: the Markers, Sensors, Barometer, Equipment and Sound level cards
 sit two to a row when they are next to each other in the order and the screen is wide enough.
 
+### Screen look
+
+Under the card list, **Screen look** sets the colours of this dashboard:
+
+- **Dark (recommended)**: the default. Easiest on the eyes in a dark venue, whatever the screen's own
+  light or dark setting says.
+- **Light**: for a bright room.
+- **Match the device**: follows the screen's own light or dark setting. Many tablets and TVs are set to
+  light, so this can make a wall screen glow in a dark room.
+
+The **Day / Night** button on the screen itself still switches that browser, and a tap there is
+remembered and wins over this setting. The preview shows the saved setting. Each dashboard has its own look.
+
 ### Wall Clock look
 
 Beside **Wall Clock**, once it is ticked, **Wall Clock look** sets how the clock is drawn on

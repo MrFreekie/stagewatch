@@ -691,6 +691,7 @@ class Calibration(_Model):
 
 
 CLOCK_STYLES = ("digits", "ring", "segments")   # Dashboard.clock_style
+DASHBOARD_THEMES = ("dark", "light", "device")   # Dashboard.theme: dark by default; "device" follows the screen's own setting
 _ONTIME_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 
 
@@ -954,6 +955,10 @@ class Dashboard(_Model):
     clock_style: str = "digits"
     # Optional card id -> "full" | "half" (core/cards.py HALF_CAPABLE).  Empty = every card full width.
     card_sizes: dict[str, str] = Field(default_factory=dict)
+    # The screen's look: "dark" (the default, for dark venues), "light", or "device" (follow the device's own
+    # light/dark setting). A Day / Night tap on a screen is remembered by that browser and wins over this.
+    # Loading is lenient (unknown -> "dark"); the API is strict.
+    theme: str = "dark"
     # Whether the site tiles include Dew point on this screen (on unless the admin unticks it).
     show_dew_point: bool = True
     # Which tiles the Site readings card shows, in order (core/cards.py SITE_TILES).  Empty = the default set.
@@ -1027,6 +1032,11 @@ class Dashboard(_Model):
     @classmethod
     def _clock_style(cls, v):
         return v if isinstance(v, str) and v in CLOCK_STYLES else "digits"
+
+    @field_validator("theme", mode="before")
+    @classmethod
+    def _theme(cls, v):
+        return v if isinstance(v, str) and v in DASHBOARD_THEMES else "dark"
 
     @field_validator("card_sizes", mode="before")
     @classmethod

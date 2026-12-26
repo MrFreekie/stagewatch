@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 from .. import __version__, acoustics
 from ..core.config import (
-    ACCURACY_MAX, ACCURACY_MIN, CALIBRATION_HISTORY_MAX, ADVICE_MAX_PATHS, ADVICE_MAX_POSITIONS, AdviceConfig, AdvicePath, AdvicePosition, CalibrationEntry, CLOCK_STYLES, PASSWORD_MAX, AlarmsConfig, BarometerConfig, Dashboard, EntitySettings, EsphomeDeviceConfig, GlobconConfig, globcon_options_problem, OntimeTimerConfig, OscDestination, OscOutConfig,
+    ACCURACY_MAX, ACCURACY_MIN, CALIBRATION_HISTORY_MAX, ADVICE_MAX_PATHS, ADVICE_MAX_POSITIONS, AdviceConfig, AdvicePath, AdvicePosition, CalibrationEntry, CLOCK_STYLES, DASHBOARD_THEMES, PASSWORD_MAX, AlarmsConfig, BarometerConfig, Dashboard, EntitySettings, EsphomeDeviceConfig, GlobconConfig, globcon_options_problem, OntimeTimerConfig, OscDestination, OscOutConfig,
     ContactsSettings, DeviceErrorsConfig, WIFI_MAX_NETWORKS, WifiConfig, WifiNetwork, PowerPointConfig, PowerSiteConfig, ShellyChannelConfig, SiteConfig, UnmonitoredAllowance, SplConfig, SplSlot, Threshold, WallClockConfig, WitmotionSensorConfig, spl_host_error, spl_password_error, valid_quiet_key, QUIET_MAX,
 )
 from ..core.calibration import change_text, set_calibration, utc_now_iso
@@ -982,6 +982,14 @@ class DashboardBody(Dashboard):
         """Overrides the lenient loader: only a style this build knows can be saved."""
         if v not in CLOCK_STYLES:
             raise ValueError("Clock style must be digits, ring or segments")
+        return v
+
+    @field_validator("theme", mode="before")
+    @classmethod
+    def _theme(cls, v):
+        """Overrides the lenient loader: only a look this build knows can be saved."""
+        if v not in DASHBOARD_THEMES:
+            raise ValueError("Screen look must be dark, light or device")
         return v
 
     @field_validator("tiles", mode="before")
@@ -2235,7 +2243,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
             data = d.model_dump()
             # A save that doesn't send cards/stage/clock_style/card_sizes (today's admin page) keeps what the
             # dashboard has; only a new dashboard gets its layout's default cards.
-            for key in ("cards", "stage", "clock_style", "card_sizes", "globcon", "globcon_more", "show_dew_point", "tiles",
+            for key in ("cards", "stage", "clock_style", "theme", "card_sizes", "globcon", "globcon_more", "show_dew_point", "tiles",
                         "show_contact_phones", "contacts_area"):
                 if key not in d.model_fields_set and existing is not None:
                     data[key] = getattr(existing, key)
