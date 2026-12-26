@@ -196,8 +196,19 @@ class ScheduleSettingsBody(BaseModel):
     auto_markers: StrictBool
 
 
+class AckTarget(BaseModel):
+    id: str = Field(max_length=200)
+    since: float
+
+
 class AckBody(BaseModel):
     dashboard: str = ""
+    # The alarms the screen was showing. Left out (an older page), everything unacknowledged is acknowledged.
+    alarms: list[AckTarget] | None = Field(default=None, max_length=200)
+
+
+def _ack_only(targets: list[AckTarget] | None) -> list[tuple[str, float]] | None:
+    return None if targets is None else [(t.id, t.since) for t in targets]
 
 
 # A host name or IPv4 address: dot-separated labels of letters, digits, '-' and '_' (fullmatch).
@@ -1771,7 +1782,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         admin = is_admin(request)
         if not admin and not dashboard_allows(body.dashboard, "ack"):
             raise HTTPException(403, "Acknowledge is not enabled on this dashboard")
-        return {"acked": hub.ack_alarms("admin" if admin else f"dashboard:{body.dashboard}")}
+        return {"acked": hub.ack_alarms("admin" if admin else f"dashboard:{body.dashboard}", _ack_only(body.alarms))}
 
     # ------------------------------------------------------------- auth
     @app.post("/api/admin/setup", dependencies=[Depends(require_same_origin)])
@@ -1816,7 +1827,22 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         response.delete_cookie(COOKIE)
         return {"ok": True}
 
-    @app.put("/api/admin/pin", dependencies=[Depends(require_admin), Depends(require_same_origin)])
+    async def config_guard():
+        """A settings save that fails (full or read-only disk) must not stay in force.  Most admin
+        handlers change ``hub.config`` and then write the file; if the write raises, put back what
+        was there so the running hub, the screens and the file all agree, and say so plainly."""
+        before = hub.config.model_copy(deep=True)
+        try:
+            yield
+        except OSError as exc:
+            for name in type(hub.config).model_fields:
+                setattr(hub.config, name, getattr(before, name))
+            log.warning("settings not saved (%s); the change was not applied", type(exc).__name__)
+            raise HTTPException(
+                507, "Not saved: Stagewatch could not write its settings file (is the disk full or "
+                     "read-only?). Nothing has been changed.") from None
+
+    @app.put("/api/admin/pin", dependencies=[Depends(require_admin), Depends(require_same_origin), Depends(config_guard)])
     async def change_pin(body: ChangePinBody, request: Request, response: Response):
         await check_pin(body.current, request)
         hub.config.admin.pin_hash = hash_pin(body.new)
@@ -1826,7 +1852,7 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
         return {"ok": True}
 
     # ------------------------------------------------------------ admin
-    admin_deps = [Depends(require_admin), Depends(require_same_origin)]
+    admin_deps = [Depends(require_admin), Depends(require_same_origin), Depends(config_guard)]
 
     # Add-ons (core/addons.py): optional code in the data folder. Their routes are admin-only, and the scripts and
     # styles they ship are loaded by the dashboard and admin pages. With none installed these are empty.
@@ -3976,7 +4002,11 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
                     hub.add_marker(str(msg.get("label", "Marker")),
                                    "admin" if admin else f"dashboard:{dashboard}", note=note)
                 elif kind == "ack" and (admin or dashboard_allows(dashboard, "ack")):
-                    hub.ack_alarms("admin" if admin else f"dashboard:{dashboard}")
+                    try:
+                        only = _ack_only(AckBody(alarms=msg.get("alarms")).alarms)
+                    except ValueError:
+                        continue
+                    hub.ack_alarms("admin" if admin else f"dashboard:{dashboard}", only)
                 elif kind == "ping":
                     queue.put_nowait({"type": "pong"})
         except (WebSocketDisconnect, RuntimeError, ValueError):

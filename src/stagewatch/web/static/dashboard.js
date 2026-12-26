@@ -289,9 +289,11 @@
   // Fed by the existing live feed (SW.connect reconnects with back-off on its own). "Heard" is any
   // message from the server, including its reply to our 15 s ping, so a quiet but healthy feed stays
   // Online while a silent one turns Offline: stale beats online. Plain words only on screen.
+  const cardGuard = SW.cardGuard((name, err) => console.error(`Card "${name}" could not be drawn:`, err));
+  const safely = (name, fn) => cardGuard.run(name, fn);
   const cs = { wsUp: false, since: Date.now(), lastHeard: null, fault: false, open: false, last: "", timer: null };
   function renderConn() {
-    const st = SW.connStatus({ now: Date.now(), wsUp: cs.wsUp, since: cs.since, lastHeard: cs.lastHeard, fault: cs.fault });
+    const st = SW.connStatus({ now: Date.now(), wsUp: cs.wsUp, since: cs.since, lastHeard: cs.lastHeard, fault: cs.fault || cardGuard.faulty() });
     const btn = $("cs-btn");
     btn.className = `cs-btn cs-${st.cls}`;
     btn.setAttribute("aria-label", st.label);
@@ -724,7 +726,9 @@
   });
 
   $("ack").addEventListener("click", async () => {
-    try { await SW.api("POST", "/api/alarms/ack", { dashboard: slug }); } catch (err) { toast(err.message); }
+    // Only what this screen is showing: an alarm that raised after it last drew stays sounding.
+    const shown = state.alarms.filter((a) => !a.silent && !a.acked).map((a) => ({ id: a.id, since: a.since }));
+    try { await SW.api("POST", "/api/alarms/ack", { dashboard: slug, alarms: shown }); } catch (err) { toast(err.message); }
   });
 
   // ------------------------------------------------------------ schedule
@@ -2281,7 +2285,7 @@
     $("marker-form").hidden = PREVIEW || !(state.isAdmin || (state.dash && state.dash.allow_marker));
     layoutCards();
     renderAlarms();
-    for (const id of assignedCards()) CARDS[id].render();
+    for (const id of assignedCards()) safely(id, () => CARDS[id].render());
     if (state.selectedMarker !== null) {   // after a reconnect: the marker may have changed or gone
       if (!findMarker(state.selectedMarker)) { state.selectedMarker = null; noteEdit = null; $("delta").hidden = true; }
       renderMarkerNote();
@@ -2351,7 +2355,7 @@
     previewStrip();
     layoutCards();
     renderAlarms();
-    for (const id of assignedCards()) CARDS[id].render();
+    for (const id of assignedCards()) safely(id, () => CARDS[id].render());
     if (!has("schedule")) stopScheduleTimer();
     if (!has("wall_clock")) stopWallClockTimer();
     if (!has("ontime_timer")) stopOntimeTimer();
@@ -2380,27 +2384,27 @@
             if (!pts.length || e.updated > pts[pts.length - 1][0]) pts.push([e.updated, e.value]);
           }
         }
-        if (has("env_tiles")) renderTiles();
-        if (has("sensors")) renderSensors();
-        if (has("barometer")) renderBarometer();
-        if (has("condensation")) renderCondensation();
-        if (has("equipment")) renderEquipment();
-        if (has("power")) renderPower();
-        if (has("power_tree")) renderPowerTree();
-        if (has("witmotion_tilt")) renderWitmotion();
-        if (has("spl_live")) { splOnStates(msg.entities); renderSpl(); }
-        if (has("chart")) updateChartSeries();
+        if (has("env_tiles")) safely("env_tiles", renderTiles);
+        if (has("sensors")) safely("sensors", renderSensors);
+        if (has("barometer")) safely("barometer", renderBarometer);
+        if (has("condensation")) safely("condensation", renderCondensation);
+        if (has("equipment")) safely("equipment", renderEquipment);
+        if (has("power")) safely("power", renderPower);
+        if (has("power_tree")) safely("power_tree", renderPowerTree);
+        if (has("witmotion_tilt")) safely("witmotion_tilt", renderWitmotion);
+        if (has("spl_live")) safely("spl_live", () => { splOnStates(msg.entities); renderSpl(); });
+        if (has("chart")) safely("chart", updateChartSeries);
         break;
       }
       case "device":
         state.devices[msg.device.id] = msg.device;
-        if (has("sensors")) renderSensors();
-        if (has("equipment")) renderEquipment();
-        if (has("power")) renderPower();
-        if (has("power_tree")) renderPowerTree();
-        if (has("pi_host")) renderPiHost();
-        if (has("witmotion_tilt")) renderWitmotion();
-        if (has("spl_live")) renderSpl();
+        if (has("sensors")) safely("sensors", renderSensors);
+        if (has("equipment")) safely("equipment", renderEquipment);
+        if (has("power")) safely("power", renderPower);
+        if (has("power_tree")) safely("power_tree", renderPowerTree);
+        if (has("pi_host")) safely("pi_host", renderPiHost);
+        if (has("witmotion_tilt")) safely("witmotion_tilt", renderWitmotion);
+        if (has("spl_live")) safely("spl_live", renderSpl);
         break;
       case "marker":
         if (!findMarker(msg.marker.id)) state.markers.push(msg.marker);
@@ -2414,20 +2418,20 @@
         state.scheduleMeta = Object.assign({}, state.scheduleMeta || {}, { show_id: msg.show_id, revision: msg.revision });
         syncSchedule();
         break;
-      case "wall_clock": state.wallClock = msg; if (has("wall_clock")) renderWallClock(); break;
-      case "ontime_timer": state.ontimeTimer = msg; if (has("ontime_timer")) renderOntimeTimer(); break;
+      case "wall_clock": state.wallClock = msg; if (has("wall_clock")) safely("wall_clock", renderWallClock); break;
+      case "ontime_timer": state.ontimeTimer = msg; if (has("ontime_timer")) safely("ontime_timer", renderOntimeTimer); break;
       case "globcon_meters": state.globcon = msg; renderGlobconAll(); break;
-      case "rme_units": state.rme = msg; rmeC.at = Date.now() / 1000; if (has("rme_units")) renderRme(); break;
+      case "rme_units": state.rme = msg; rmeC.at = Date.now() / 1000; if (has("rme_units")) safely("rme_units", renderRme); break;
       case "addon": (state.addons = state.addons || {})[msg.name] = msg; renderAddonCards(msg.name); break;
-      case "ups_units": state.ups = msg; upsC.at = Date.now() / 1000; if (has("ups_units")) renderUps(); break;
+      case "ups_units": state.ups = msg; upsC.at = Date.now() / 1000; if (has("ups_units")) safely("ups_units", renderUps); break;
       case "advice":   // the same block as the snapshot's; the cards patch their cells in place
         state.advice = { drift_ref: msg.drift_ref, air_ref: msg.air_ref, resolution: msg.resolution, paths: msg.paths || [], positions: msg.positions || [] };
-        if (has("alignment_drift")) renderDrift();
-        if (has("hf_air_loss")) renderAir();
+        if (has("alignment_drift")) safely("alignment_drift", renderDrift);
+        if (has("hf_air_loss")) safely("hf_air_loss", renderAir);
         break;
-      case "ontime_rundown": state.ontimeRundown = msg; if (has("ontime_rundown")) renderOntimeRundown(); break;
+      case "ontime_rundown": state.ontimeRundown = msg; if (has("ontime_rundown")) safely("ontime_rundown", renderOntimeRundown); break;
       case "internet": renderNet(msg.internet); break;
-      case "alarms": setAlarms(msg.alarms); state.sounding = msg.sounding; renderAlarms(); break;
+      case "alarms": setAlarms(msg.alarms); state.sounding = msg.sounding; safely("alarms", renderAlarms); break;
       case "documents_changed": loadDocuments(); break;
       case "contacts_changed": loadContacts(); break;
       case "wifi_changed": loadWifi(); break;
@@ -2473,5 +2477,5 @@
   // does work while its card is on this dashboard.
   setInterval(() => { if (has("chart")) loadHistory(); if (has("env_tiles")) loadTileHistory(false); }, 60000);
   setInterval(() => { if (has("spl_live")) loadSplHistory(); }, 60000);
-  setInterval(() => { state.now = serverNow(); if (has("sensors")) renderSensors(); if (has("barometer")) renderBarometer(); if (has("equipment")) renderEquipment(); if (has("power")) renderPower(); if (has("power_tree")) { renderPowerTree(); if (Date.now() - ptUi.at > 30000) loadPowerTree(); if (Date.now() - ptUi.trendAt > 45000) loadPowerTrend(); } if (has("pi_host")) renderPiHost(); if (has("witmotion_tilt")) renderWitmotion(); if (has("alignment_drift")) renderDrift(); if (has("hf_air_loss")) renderAir(); if (has("power") && Date.now() - pwHist.at > 15000) loadPowerHistory(); if (has("spl_live")) renderSpl(); if (has("spl_limits")) renderSplLimits(); if (wantLimits() && Date.now() - splLim.at > 60000) loadSplLimits(); }, 5000);
+  setInterval(() => { state.now = serverNow(); if (has("sensors")) safely("sensors", renderSensors); if (has("barometer")) safely("barometer", renderBarometer); if (has("equipment")) safely("equipment", renderEquipment); if (has("power")) safely("power", renderPower); if (has("power_tree")) { safely("power_tree", renderPowerTree); if (Date.now() - ptUi.at > 30000) loadPowerTree(); if (Date.now() - ptUi.trendAt > 45000) loadPowerTrend(); } if (has("pi_host")) safely("pi_host", renderPiHost); if (has("witmotion_tilt")) safely("witmotion_tilt", renderWitmotion); if (has("alignment_drift")) safely("alignment_drift", renderDrift); if (has("hf_air_loss")) safely("hf_air_loss", renderAir); if (has("power") && Date.now() - pwHist.at > 15000) safely("power_history", loadPowerHistory); if (has("spl_live")) safely("spl_live", renderSpl); if (has("spl_limits")) safely("spl_limits", renderSplLimits); if (wantLimits() && Date.now() - splLim.at > 60000) loadSplLimits(); }, 5000);
 })();

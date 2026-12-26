@@ -166,6 +166,24 @@ SW.netStatus = function (net) {
     head: "Internet is not being checked." };
 };
 
+// One card's drawing code throwing must not stop the cards drawn after it, and must not be hidden by
+// the next message that draws fine. run(name, fn) draws one card on its own; a card that threw stays
+// listed (and the header says Error) until that same card next draws without throwing.
+SW.cardGuard = function (report) {
+  const faulty = new Set();
+  return {
+    run(name, fn) {
+      try { fn(); faulty.delete(name); return true; } catch (err) {
+        faulty.add(name);
+        if (report) report(name, err);
+        return false;
+      }
+    },
+    faulty() { return faulty.size > 0; },
+    names() { return Array.from(faulty); },
+  };
+};
+
 SW.connStatus = function (o) {
   const secs = (ms) => Math.max(0, Math.floor(ms / 1000));
   const heardAge = o.lastHeard === null || o.lastHeard === undefined ? null : secs(o.now - o.lastHeard);

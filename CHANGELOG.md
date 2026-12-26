@@ -15,6 +15,13 @@ them into a dated release section and tags the commit.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A settings save that fails is no longer left running.** When Stagewatch could not write its settings file (disk full or read-only), the Admin page showed an error but the hub kept using the new value, which vanished at the next restart or was saved by accident with a later change. Now the change is undone, the page says "Not saved: ... Nothing has been changed", and the screens carry on with the old settings. Tested with a simulated full disk only, not a real one.
+- **Acknowledge only covers the alarms on the screen you pressed it on.** An alarm that appeared after the screen last updated used to be silenced unseen. It now keeps sounding until someone sees and acknowledges it. A screen still running an older page keeps the old behaviour (acknowledge everything) until it reloads.
+- **One failing dashboard card no longer freezes the cards after it.** Each card is now drawn on its own. A card that fails shows the header as Error until that card draws properly again, instead of flicking back to Online.
+- **A very large history file no longer stops Stagewatch starting after a power cut.** The start-up check of the history file is now limited to 45 seconds. If it runs out of time, Stagewatch starts without it and shows a notice. This was suspected from timings on a fast machine and has not been tried on a real Raspberry Pi with a large history.
+
 ### Changed
 
 - **Screens are dark by default.** Dashboards, Admin and the other pages used to switch to the light look whenever the tablet, TV or PC reported "light" (or no preference), so a wall screen could glow near-white in a dark venue. They now stay dark unless someone chooses otherwise. Each dashboard has a new **Screen look** setting under Admin, User dashboards, Edit cards: **Dark** (the default), **Light**, or **Match the device** (the old behaviour). The Day / Night button on a screen still works and a tap is remembered by that browser, and it wins over the dashboard's setting. The Edit cards preview always shows the saved setting. Existing dashboards become dark; set **Match the device** to keep the old behaviour. The setting is saved as `theme` on each dashboard (additive; an older build ignores it and follows the device again). Checked in headless Chromium only, not on a real wall screen or in a real dark venue.

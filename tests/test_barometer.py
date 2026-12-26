@@ -803,7 +803,7 @@ def test_page_wires_the_card_in_one_place_each():
     js = (STATIC / "dashboard.js").read_text(encoding="utf-8")
     assert 'barometer: { el: cardEl("barometer"), render: renderBarometer' in js
     assert "toLocale" not in js and "Intl." not in js
-    assert 'if (has("barometer")) renderBarometer();' in js
+    assert 'if (has("barometer")) safely("barometer", renderBarometer);' in js
     bjs = (STATIC / "barometer.js").read_text(encoding="utf-8")
     assert "?." not in bjs and "??" not in bjs                      # iOS 12
     css = (STATIC / "style.css").read_text(encoding="utf-8")

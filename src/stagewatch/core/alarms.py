@@ -203,8 +203,13 @@ class AlarmEngine:
             return AlarmChange(current, "change")
         return None
 
-    def ack_all(self, now: float | None = None) -> list[ActiveAlarm]:
-        acked = [a for a in self.active.values() if not a.acked and not a.silent]
+    def ack_all(self, now: float | None = None,
+                only: list[tuple[str, float]] | None = None) -> list[ActiveAlarm]:
+        """Acknowledge the loud alarms nobody has acknowledged.  ``only`` limits it to the alarms a
+        screen was showing, as (id, raised-at) pairs: one that raised after that screen last drew
+        stays sounding.  ``None`` means every one (the command line, older pages)."""
+        acked = [a for a in self.active.values() if not a.acked and not a.silent
+                 and (only is None or any(a.id == i and abs(a.since - since) < 0.001 for i, since in only))]
         for a in acked:
             a.acked = True
             a.acked_at = time.time() if now is None else now

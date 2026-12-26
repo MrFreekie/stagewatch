@@ -49,3 +49,22 @@ def test_closes_three_ways_and_no_technical_text():
     common = read("common.js")
     block = common[common.index("SW.connStatus = "):common.index("SW.card = ")]
     assert "err.message" not in block and "location" not in block
+
+
+def test_one_card_throwing_does_not_stop_the_others_in_node():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    r = subprocess.run([node, str(ROOT / "js" / "card_guard_test.js")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_each_card_is_drawn_on_its_own_and_the_header_counts_card_faults():
+    js = read("dashboard.js")
+    start = js.index("function onMessage(msg)")
+    states = js[start:js.index('case "device":', start)]
+    for call in ('safely("power", renderPower)', 'safely("chart", updateChartSeries)'):
+        assert call in states
+    for bare in ("\n        renderPower();", "\n        updateChartSeries();"):
+        assert bare not in states
+    assert "cardGuard.faulty()" in js
