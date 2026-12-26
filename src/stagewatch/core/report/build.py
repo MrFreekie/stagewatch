@@ -21,7 +21,7 @@ from ... import acoustics
 from ...version import __version__
 from . import fmt, redact
 from .. import power_tree
-from .query import (DEFAULT_DEADLINE_S, Budget, CounterResult, ReportError, ReportScope, SeriesStats, Window,
+from .query import (DEFAULT_DEADLINE_S, HOLD_S, Budget, CounterResult, ReportError, ReportScope, SeriesStats, Window,
                     columns, counter_delta, down_periods, dst_changes, entity_meta, is_deadline, iter_rows, merge_spans,
                     resolve_window, run_spans, silent_periods, subtract_spans, summarise, tables,
                     value_near)
@@ -101,7 +101,7 @@ class _Ctx:
         """Running statistics and one-minute buckets of one entity.  The readings themselves are
         read from a cursor and never kept."""
         if entity_id not in self._series:
-            rows = iter_rows(self.conn, self.show_id, entity_id, self.S, self.E, self.budget)
+            rows = iter_rows(self.conn, self.show_id, entity_id, self.S, self.E, self.budget, lead_in=HOLD_S)
             self._series[entity_id] = summarise(rows, self.S, self.E)
         return self._series[entity_id]
 

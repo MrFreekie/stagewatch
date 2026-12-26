@@ -173,7 +173,7 @@ def test_other_kinds_are_still_averaged_in_history(hub):
     base = 1_000_000.0
     hub.update_state(t.id, 10.0, base + 1)
     hub.update_state(t.id, 20.0, base + 2)
-    out = hub.recorder.history([t.id], base, base + 10, max_points=1)[t.id]
+    out = hub.recorder.history([t.id], base, base + 3, max_points=1)[t.id]      # 10 for 1 s, 20 for 1 s: 15
     assert len(out) == 1 and out[0][1] == 15.0
 
 

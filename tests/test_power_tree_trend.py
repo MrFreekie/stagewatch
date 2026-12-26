@@ -18,12 +18,12 @@ def test_trend_averages_into_capped_points_across_shows_and_leaves_a_gap(tmp_pat
     now = time.time()
     since = now - 1800
     rec.record_state("m.w", 100.0, since + 10)
-    rec.record_state("m.w", 300.0, since + 11)                  # same bucket: averaged to 200
+    rec.record_state("m.w", 300.0, since + 11)                  # same bucket: 100 for 1 s, 300 for the other 19 s of it: 290 (time-weighted)
     rec.record_state("m.w", 500.0, now - 5)                     # a long hole between: no point in the hole
     rec.record_state("m.w", None, now - 60)                     # "not available" is not a value
     rec.flush()
     out = rec.trend_threaded(["m.w", "m.none"], since, now, 60)
-    assert [round(v) for _, v in out["m.w"]] == [200, 500] and out["m.none"] == []
+    assert [round(v) for _, v in out["m.w"]] == [290, 500] and out["m.none"] == []
     assert len(out["m.w"]) <= 60
     rec.close()
 

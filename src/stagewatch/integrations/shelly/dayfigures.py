@@ -27,6 +27,7 @@ class DayFigures:
     def __init__(self, field: str, cumulative: bool, day: str) -> None:
         self.field, self.cumulative, self.day = field, cumulative, day
         self.count = 0
+        self.replay_gap_s: float | None = None    # wider gap limit while a rebuild replays thinned rows (replay.py)
         self.last_ts: float | None = None
         self.gaps: list[list[float]] = []
         self.high: tuple[float, float] | None = None     # (value, ts)
@@ -43,7 +44,7 @@ class DayFigures:
         if self.last_ts is not None:
             if ts < self.last_ts:
                 return                       # an older reading than one already used: ignore it
-            if ts - self.last_ts > GAP_S:
+            if ts - self.last_ts > (self.replay_gap_s or GAP_S):
                 self.gaps = (self.gaps + [[self.last_ts, ts]])[-MAX_GAPS:]
         self.last_ts = ts
         self.count += 1
