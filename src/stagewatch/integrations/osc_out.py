@@ -22,6 +22,7 @@ import re
 from pythonosc.udp_client import SimpleUDPClient
 
 from ..core.config import ADVICE_ID_RE as _ADVICE_ID_PATTERN
+from ..core.dnscache import Resolver
 from ..core.model import Kind
 from ..core.plugin import Integration, Manifest
 
@@ -75,7 +76,8 @@ class OscOutIntegration(Integration):
     def __init__(self, hub, emulate: bool = False) -> None:
         super().__init__(hub, emulate)
         self._task: asyncio.Task | None = None
-        self._clients: dict[tuple[str, int], SimpleUDPClient] = {}
+        self._clients: dict[tuple[str, int], tuple[str, SimpleUDPClient]] = {}
+        self._resolver = Resolver()
         self.sent = 0
         self.last_error = ""
 
@@ -88,10 +90,15 @@ class OscOutIntegration(Integration):
             await asyncio.gather(self._task, return_exceptions=True)
 
     def _client(self, host: str, port: int) -> SimpleUDPClient:
+        """A client for the destination's numeric address. The name is looked up once (off the event
+        loop's critical path, with a short wait) and kept, so a name that does not answer cannot stall
+        the hub on every tick and a name is not looked up again for every message."""
+        family, addr = self._resolver.resolve(host, port)
         key = (host, port)
-        if key not in self._clients:
-            self._clients[key] = SimpleUDPClient(host, port, allow_broadcast=True)
-        return self._clients[key]
+        held = self._clients.get(key)
+        if held is None or held[0] != addr[0]:
+            held = self._clients[key] = (addr[0], SimpleUDPClient(addr[0], port, allow_broadcast=True))
+        return held[1]
 
     def build_messages(self) -> list[tuple[str, list]]:
         hub = self.hub
@@ -123,20 +130,28 @@ class OscOutIntegration(Integration):
         if not dests:
             return
         msgs = self.build_messages()
+        failed = False
         for d in dests:
             try:
                 client = self._client(d.host, d.port)
                 for address, args in msgs:
                     client.send_message(address, args)
                 self.sent += 1
-            except OSError as exc:
+            except Exception as exc:  # noqa: BLE001 - one bad destination must never end the output
+                failed = True
                 self.last_error = f"{d.host}:{d.port} {exc}"
                 log.warning("OSC send to %s:%s failed: %s", d.host, d.port, exc)
+        if not failed:
+            self.last_error = ""
 
     async def _run(self) -> None:
         while True:
             await asyncio.sleep(1.0 / self.hub.config.osc_out.rate_hz)
-            self.send_once()
+            try:
+                self.send_once()
+            except Exception as exc:  # noqa: BLE001 - keep sending: the next tick may be fine
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                log.exception("OSC output tick failed")
 
     def info(self) -> dict:
         return {**super().info(), "sent": self.sent, "last_error": self.last_error}
