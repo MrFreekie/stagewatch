@@ -939,6 +939,10 @@ class OscDestinationBody(OscDestination):
         v = v.strip()
         if not v or _has_hidden_chars(v) or any(c.isspace() for c in v):
             raise ValueError("Enter a host name or address")
+        try:
+            v.encode("idna")    # '192.168.1..10' or a label over 63 characters can never be looked up
+        except UnicodeError:
+            raise ValueError("That is not a valid host name or address") from None
         return v
 
 
@@ -1684,12 +1688,20 @@ def create_app(hub: Hub, manage_hub: bool = True, updater: Updater | None = None
                 "now_next": {"state": nn["state"], "current_id": ids["current"], "next_id": ids["next"],
                              "curfew_id": ids["curfew"], "seconds_to_curfew": nn["seconds_to_curfew"]}}
 
+    HISTORY_MAX_ENTITIES = 20
+    history_slots = asyncio.Semaphore(2)    # dashboards poll on timers: never more than two scans at once
+
     @app.get("/api/history")
     async def history(entities: str, since: float | None = None, until: float | None = None,
                       points: int = 600):
-        ids = [e for e in entities.split(",") if e in hub.entities][:20]
+        """Averaged history for up to 20 entities. The scan runs in a worker thread on its own read-only
+        connection (a long show is a lot of rows: the event loop, live feed and alarms must not wait for
+        it), each entity is read once however often it is named, and at most two scans run together."""
+        ids = list(dict.fromkeys(e for e in entities.split(",") if e in hub.entities))[:HISTORY_MAX_ENTITIES]
         since = since if since is not None else time.time() - 3600
-        return hub.recorder.history(ids, since, until, max(10, min(points, 2000)))
+        hub.recorder.flush()    # writes: on the hub's thread, before the read-only worker looks
+        async with history_slots:
+            return await asyncio.to_thread(hub.recorder.history_threaded, ids, since, until, max(10, min(points, 2000)))
 
     extremes_cache: dict = {"key": None, "until": 0.0, "body": None}
     extremes_lock = asyncio.Lock()
