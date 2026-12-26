@@ -357,6 +357,7 @@ def _is_damage(exc: sqlite3.DatabaseError) -> bool:
 # The start-up check runs before the server answers, and the launcher restarts a server that has not
 # answered after about four minutes.  A history too big to check in this time is opened without it.
 QUICK_CHECK_BUDGET_S = 45.0
+QUICK_CHECK_STEP = 1000     # SQLite virtual machine steps between looks at the clock
 
 
 def open_recorder(path: Path) -> Recorder:
@@ -490,7 +491,7 @@ class Recorder:
         ``budget_s`` the check is abandoned when it runs over and ``None`` comes back (not checked)."""
         if budget_s is not None:
             deadline = time.monotonic() + budget_s
-            self._db.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+            self._db.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, QUICK_CHECK_STEP)
         try:
             rows = self._db.execute("PRAGMA quick_check(3)").fetchall()
         except sqlite3.OperationalError as exc:

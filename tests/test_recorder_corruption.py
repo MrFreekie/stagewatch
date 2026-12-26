@@ -132,7 +132,10 @@ def _unclean_big_db(path, rows=3000):
 def test_start_up_check_that_runs_out_of_time_does_not_stop_the_start(tmp_path, monkeypatch):
     path = tmp_path / "h.db"
     _unclean_big_db(path)
-    monkeypatch.setattr("stagewatch.core.recorder.QUICK_CHECK_BUDGET_S", 0.0)
+    # Already out of time, and the clock looked at on every step: Windows' coarse clock and a small
+    # test database must not let the check finish before the first look.
+    monkeypatch.setattr("stagewatch.core.recorder.QUICK_CHECK_BUDGET_S", -1.0)
+    monkeypatch.setattr("stagewatch.core.recorder.QUICK_CHECK_STEP", 1)
     rec = open_recorder(path)
     assert rec.check_skipped and rec.quarantined_as is None
     assert list(tmp_path.glob("*corrupt*")) == []          # a slow check is not damage
@@ -162,7 +165,10 @@ def test_start_up_check_still_catches_damage_after_an_unclean_stop(tmp_path):
 
 def test_hub_says_when_the_history_was_not_checked(tmp_path, monkeypatch):
     _unclean_big_db(tmp_path / "stagewatch.sqlite3")
-    monkeypatch.setattr("stagewatch.core.recorder.QUICK_CHECK_BUDGET_S", 0.0)
+    # Already out of time, and the clock looked at on every step: Windows' coarse clock and a small
+    # test database must not let the check finish before the first look.
+    monkeypatch.setattr("stagewatch.core.recorder.QUICK_CHECK_BUDGET_S", -1.0)
+    monkeypatch.setattr("stagewatch.core.recorder.QUICK_CHECK_STEP", 1)
     hub = Hub(tmp_path, emulate=True)
     try:
         assert "hub:history_not_checked" in hub.alarms.active
