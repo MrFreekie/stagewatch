@@ -1941,3 +1941,13 @@ body.layout-wall .ups-big { font-size: 88px; }
 body.layout-wall .ups-row { font-size: 30px; }
 body.layout-wall .ups-bar { height: 22px; }
 .ups-row[hidden], .ups-notes[hidden], .ups-cause[hidden] { display: none; }   /* the display rules above would otherwise win over [hidden] */
+
+/* Wall paging (wallpager.js): the wall cannot scroll, so the cards are paged. Every card keeps its own layout;
+   the ones on the shown page are moved up under the alarm bar and the rest are hidden. */
+html.wall-paged, html.wall-paged body { height: 100%; overflow: hidden; }
+html.wall-paged body.layout-wall main > :not(.alarm-bar):not(#no-cards) { transform: translateY(var(--wall-shift, 0px)); }
+html.wall-paged body.layout-wall main > [data-wall-away] { visibility: hidden; }
+html.wall-paged body.layout-wall .wall-address { position: fixed; left: 0; right: 0; bottom: 0; padding-bottom: 8px; background: var(--bg, transparent); z-index: 20; }
+#wall-pages { position: fixed; right: 16px; bottom: 6px; z-index: 30; color: var(--muted); font-size: 20px; font-variant-numeric: tabular-nums; letter-spacing: .08em; }
+#wall-pages[hidden] { display: none; }
+html:not(.wall-paged) #wall-pages { display: none; }

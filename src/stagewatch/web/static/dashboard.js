@@ -2284,6 +2284,7 @@
     $("show").textContent = sub.join(" · ");
     $("marker-form").hidden = PREVIEW || !(state.isAdmin || (state.dash && state.dash.allow_marker));
     layoutCards();
+    SW.wallPager.sync(layout === "wall" && !PREVIEW);
     renderAlarms();
     cardGuard.prune(assignedCards());
     for (const id of assignedCards()) safely(id, () => CARDS[id].render());

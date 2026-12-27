@@ -4,7 +4,7 @@ import pytest
 from .conftest import PIN, SIZES
 
 COMBOS = [(s, t) for s in SIZES for t in ("day", "night")]
-DASH = {"phone": "/d/phone", "tablet": "/d/foh", "wall": "/d/wall"}
+DASH = {"phone": "/d/phone", "tablet": "/d/foh", "wall": "/d/wall?page=0"}   # page=0: the whole wall at once, not paged (these tests look at every card)
 MAX_CARD_H = 1500            # the Power card was 4,000+ px before the GUI fixes
 KNOWN_TALL_ON_WALL = {"power-card", "power-tree-card"}   # 3,700 px and 1,800 px in emulate mode
 MAX_HEADER_FRAC = 0.30       # of the phone screen height
@@ -99,3 +99,26 @@ def test_admin_tabs_after_login(open_page, size, theme):
         assert page.evaluate("document.documentElement.scrollWidth") <= w, f"tab {i}: horizontal scroll"
     assert not page.evaluate(CONTRAST_JS), "admin contrast"
     assert not errors, errors
+
+
+def test_wall_fits_the_screen_and_pages_through_its_cards(open_page):
+    """The wall cannot scroll: it used to be 12,000+ px tall, so only the first screen was ever seen."""
+    page, errors = open_page("/d/wall?page=5", "wall", "night")
+    w, h = SIZES["wall"]
+    assert page.evaluate("document.documentElement.classList.contains('wall-paged')"), "wall is not paged"
+    assert page.evaluate("document.documentElement.scrollHeight") <= h, "wall is still taller than the screen"
+    shown = """() => [...document.querySelectorAll('main > :not(.alarm-bar):not(#no-cards):not([data-wall-away])')]
+        .filter((e) => e.offsetHeight > 0).map((e) => e.getBoundingClientRect())"""
+    rects = page.evaluate(shown)
+    assert rects and all(r["top"] >= 0 and r["bottom"] <= h + 1 for r in rects), f"cards on the page run off the screen: {rects}"
+    first = page.inner_text("#wall-pages")
+    assert first.startswith("1 / ") and not first.startswith("1 / 1 "), first
+    page.wait_for_timeout(6500)
+    assert page.inner_text("#wall-pages") != first, "the wall did not move on to the next page"
+    assert all(r["bottom"] <= h + 1 for r in page.evaluate(shown))
+    assert not errors, errors
+
+
+def test_wall_paging_can_be_switched_off_in_the_address(open_page):
+    page, _ = open_page("/d/wall?page=0", "wall", "night")
+    assert not page.evaluate("document.documentElement.classList.contains('wall-paged')")
