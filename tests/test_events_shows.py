@@ -364,9 +364,14 @@ def test_admin_card_has_next_day_and_new_event_with_confirms():
     assert "toLocale" not in body
 
 
-def test_alarms_still_active_when_the_next_day_starts_are_in_that_days_record(tmp_path):
-    """A Stop alarm and an offline device that began on Day 1 must not make Day 2 read 'no alarms, no outages'."""
+@pytest.mark.parametrize("tick_s", [0.0, 0.015625], ids=["fine clock", "windows-sized clock ticks"])
+def test_alarms_still_active_when_the_next_day_starts_are_in_that_days_record(tmp_path, monkeypatch, tick_s):
+    """A Stop alarm and an offline device that began on Day 1 must not make Day 2 read 'no alarms, no outages'.
+    Also on a clock that only moves every 16 ms (Windows), where day 2 starts in the same tick as the report."""
     import time
+    if tick_s:
+        real = time.time
+        monkeypatch.setattr(time, "time", lambda: int(real() / tick_s) * tick_s)
     from stagewatch.core import device_errors as errs
     from stagewatch.core.config import Threshold
     from stagewatch.core.hub import Hub
@@ -394,7 +399,10 @@ def test_alarms_still_active_when_the_next_day_starts_are_in_that_days_record(tm
         hub.recorder.flush()
         conn = open_readonly(hub.recorder.path, 30)
         try:
-            data = B.build_report(conn, hub.config, ReportScope(day2, "day"), time.time(), "this hub", True)
+            # A minute into the day, not "now": on a coarse clock (Windows ticks about every 16 ms) "now" is the
+            # very instant the day began, and a report on a day with no length is rightly refused as empty.
+            later = hub.recorder.show_started + 60
+            data = B.build_report(conn, hub.config, ReportScope(day2, "day"), later, "this hub", True)
         finally:
             conn.close()
         alarms = data.sections["alarms"]["rows"]
