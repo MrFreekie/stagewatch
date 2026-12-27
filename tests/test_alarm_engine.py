@@ -113,3 +113,29 @@ def test_zero_hysteresis_clears_the_moment_the_value_is_back_inside():
     eng = AlarmEngine()
     assert _events(eng, t, 31.0, 0.0) == ["raise"]
     assert _events(eng, t, 30.0, 1.0) == ["clear"]
+
+
+def _text(names):
+    return lambda eid: names.get(eid, ("", ""))
+
+
+def test_message_names_the_sensor_and_gives_the_unit_when_the_label_is_blank():
+    """A blank label used to show the raw entity id and a bare number: `sim_stage_l.temperature: 25.0 above 20`."""
+    t = Threshold(id="hot", entity="sim_stage_l.temperature", above=20.0)
+    eng = AlarmEngine()
+    eng.evaluate([t], _lookup({"sim_stage_l.temperature": 25.0}), 0.0, _text({"sim_stage_l.temperature": ("Stage L temperature", "°C")}))
+    assert eng.active["threshold:hot"].message == "Stage L temperature: 25.0 °C, above the 20 °C limit"
+
+
+def test_message_prefers_the_label_set_on_the_threshold_and_says_below():
+    t = Threshold(id="cold", entity="x", label="FOH", below=5.0)
+    eng = AlarmEngine()
+    eng.evaluate([t], _lookup({"x": 3.0}), 0.0, _text({"x": ("Other name", "%")}))
+    assert eng.active["threshold:cold"].message == "FOH: 3.0 %, below the 5 % limit"
+
+
+def test_message_without_a_unit_or_name_still_reads():
+    t = Threshold(id="hot", entity="x", above=30.0)
+    eng = AlarmEngine()
+    eng.evaluate([t], _lookup({"x": 31.0}), 0.0)
+    assert eng.active["threshold:hot"].message == "x: 31.0, above the 30 limit"

@@ -164,7 +164,7 @@ def test_a_threshold_value_moving_does_not_restart_the_timer():
     eng.evaluate([t], lookup, 0.0)
     values["a.temperature"] = 32.5
     eng.evaluate([t], lookup, 1700.0)
-    assert eng.active["threshold:t1"].message.endswith("32.5 above 30") or "32.5" in eng.active["threshold:t1"].message
+    assert eng.active["threshold:t1"].message == "a.temperature: 32.5, above the 30 limit"
     assert notices(eng, 1801.0)["threshold:t1"]["old"] is False               # sounding: never folded
     eng.ack_all(1800.0)                                                        # a threshold notice hides like any advisory
     assert "threshold:t1" in notices(eng, 1919.0) and "threshold:t1" not in notices(eng, 1920.0)

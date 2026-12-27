@@ -508,6 +508,17 @@ class Hub:
         limit = max(limit, device.stale_limit_s) if device is not None and not entity.derived else limit
         return max(self.config.site.stale_after_s, limit) if limit > 0 else self.config.site.stale_after_s
 
+    def entity_text(self, entity_id: str) -> tuple[str, str]:
+        """(a name the crew know, the unit) for an alarm message: the device and what it measures, never the raw id."""
+        entity = self.entities.get(entity_id)
+        if entity is None:
+            return "", ""
+        device = self.devices.get(entity.device_id)
+        name = entity.name
+        if device is not None and device.name and not entity.derived:
+            name = f"{device.name} {entity.name.lower()}" if entity.name else device.name
+        return name, entity.unit
+
     def lookup(self, entity_id: str) -> tuple[float | None, bool]:
         entity = self.entities.get(entity_id)
         if entity is None:
@@ -827,7 +838,7 @@ class Hub:
         self._tick_step("advice", self.advice.tick, now)
 
     def _evaluate_alarms(self, now: float) -> None:
-        changes = self.alarms.evaluate(self.config.thresholds, self.lookup, now)
+        changes = self.alarms.evaluate(self.config.thresholds, self.lookup, now, self.entity_text)
         if changes:
             self._alarm_changed(changes)
 

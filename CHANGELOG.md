@@ -24,6 +24,8 @@ them into a dated release section and tags the commit.
 
 ### Changed
 
+- **Threshold alarm messages now say what is measured, in what unit.** A limit with no label used to show the raw sensor id and a bare number (`sim_stage_l.temperature: 25.0 above 20`). It now reads `Stage L temperature: 25.0 °C, above the 20 °C limit`: the label you set, else the device and sensor name, with the unit from the sensor. Checked in tests only, not on real hardware or a wall screen.
+
 - **Screens are dark by default.** Dashboards, Admin and the other pages used to switch to the light look whenever the tablet, TV or PC reported "light" (or no preference), so a wall screen could glow near-white in a dark venue. They now stay dark unless someone chooses otherwise. Each dashboard has a new **Screen look** setting under Admin, User dashboards, Edit cards: **Dark** (the default), **Light**, or **Match the device** (the old behaviour). The Day / Night button on a screen still works and a tap is remembered by that browser, and it wins over the dashboard's setting. The Edit cards preview always shows the saved setting. Existing dashboards become dark; set **Match the device** to keep the old behaviour. The setting is saved as `theme` on each dashboard (additive; an older build ignores it and follows the device again). Checked in headless Chromium only, not on a real wall screen or in a real dark venue.
 
 ### Fixed

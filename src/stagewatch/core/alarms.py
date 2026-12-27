@@ -65,13 +65,25 @@ ValueLookup = Callable[[str], "tuple[float | None, bool]"]
 """entity_id -> (value, is_stale)"""
 
 
-def _describe(t: Threshold, value: float) -> str:
-    label = t.label or t.entity
+EntityText = Callable[[str], "tuple[str, str]"]
+"""entity_id -> (a name the crew know, the unit): what the entity is called and measured in"""
+
+
+def _num(x: float, unit: str) -> str:
+    return f"{x:g} {unit}" if unit else f"{x:g}"
+
+
+def _describe(t: Threshold, value: float, text: EntityText | None = None) -> str:
+    """"Stage L Temperature: 25.0 °C, above the 20 °C limit". The label is the one set on the threshold, else the
+    name of the sensor, and only the raw entity id when nothing else is known."""
+    name, unit = text(t.entity) if text is not None else ("", "")
+    label = t.label or name or t.entity
+    shown = f"{value:.1f} {unit}" if unit else f"{value:.1f}"
     if t.above is not None and value > t.above:
-        return f"{label}: {value:.1f} above {t.above:g}"
+        return f"{label}: {shown}, above the {_num(t.above, unit)} limit"
     if t.below is not None and value < t.below:
-        return f"{label}: {value:.1f} below {t.below:g}"
-    return f"{label}: {value:.1f}"
+        return f"{label}: {shown}, below the {_num(t.below, unit)} limit"
+    return f"{label}: {shown}"
 
 
 class AlarmEngine:
@@ -108,7 +120,7 @@ class AlarmEngine:
         return ok_above and ok_below
 
     def evaluate(self, thresholds: list[Threshold], lookup: ValueLookup,
-                 now: float) -> list[AlarmChange]:
+                 now: float, text: EntityText | None = None) -> list[AlarmChange]:
         changes: list[AlarmChange] = []
         live_ids = set()
         for t in thresholds:
@@ -126,7 +138,7 @@ class AlarmEngine:
                     started = self._pending_since.setdefault(alarm_id, now)
                     if now - started >= t.hold_s:
                         self._pending_since.pop(alarm_id, None)
-                        alarm = ActiveAlarm(alarm_id, t.level, _describe(t, value), now, side=self._side(t, value))
+                        alarm = ActiveAlarm(alarm_id, t.level, _describe(t, value, text), now, side=self._side(t, value))
                         self.active[alarm_id] = alarm
                         changes.append(AlarmChange(alarm, "raise"))
                 else:
@@ -134,13 +146,13 @@ class AlarmEngine:
             else:
                 if active.latched:
                     if self._tripped(t, value):   # it came back before anyone acknowledged it: raise it again
-                        self._reraise(active, _describe(t, value), t.level, now)
+                        self._reraise(active, _describe(t, value, text), t.level, now)
                         active.side = self._side(t, value)
                         changes.append(AlarmChange(active, "raise"))
                 elif self._cleared(t, value, active.side):
                     changes.append(self._clear(alarm_id, active, now))
                 else:
-                    active.message = _describe(t, value)
+                    active.message = _describe(t, value, text)
                     active.side = self._side(t, value) or active.side
         # Thresholds deleted or disabled in config: drop their alarms.
         for alarm_id in [a for a in self.active if a.startswith("threshold:") and a not in live_ids]:
