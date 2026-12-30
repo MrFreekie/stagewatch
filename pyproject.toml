@@ -12,7 +12,7 @@ requires-python = ">=3.12"
 dependencies = [
     "aioesphomeapi>=46.6.0",
     "bleak>=1.0.0",
-    "fastapi>=0.142.0",
+    "fastapi>=0.168.5",
     "ifaddr>=0.2.0",
     "pysnmp>=7.1.35",
     "python-osc>=1.10.2",
